@@ -6,7 +6,6 @@ import { Icon } from '../components/Icon'
 import { LessonExampleCards } from '../components/LessonExampleCards'
 import { LessonMainActivityPanel } from '../components/LessonMainActivityPanel'
 import { RichLessonText } from '../components/RichLessonText'
-import { TopicPdfButton, TopicPdfDownloads } from '../components/TopicPdfDownloads'
 import { NotFoundState, Page, PageHeader } from '../components/ui'
 import { useActiveLessonSection } from '../hooks/useActiveLessonSection'
 import type { ModuleLesson, ModuleTopic } from '../types'
@@ -254,7 +253,7 @@ export function ModuleDetailPage({
           title={module.title}
           description={module.description || 'Learning module'}
         />
-        <LockedModuleDetail api={api} module={module} />
+        <LockedModuleDetail />
       </Page>
     )
   }
@@ -331,10 +330,8 @@ export function ModuleDetailPage({
         />
       ) : selectedTopic ? (
         <TopicOverview
-          api={api}
           completedLessonIds={completedLessonIds}
           data={data}
-          module={module}
           onOpenContents={openContents}
           onOpenLesson={openLesson}
           startedLessonIds={startedLessonIds}
@@ -357,28 +354,20 @@ export function ModuleDetailPage({
     </Page>
   )
 }
-function LockedModuleDetail({
-  api,
-  module,
-}: {
-  api: AuthedRequest
-  module: RouteData['modules'][number]
-}) {
+function LockedModuleDetail() {
   return (
     <section className="locked-module-detail section-block">
       <span className="locked-module-summary__icon">
         <Icon name="shield" />
       </span>
       <div>
-        <p className="eyebrow">Offline study</p>
-        <h2>Download a topic</h2>
+        <p className="eyebrow">Module access</p>
+        <h2>This module is locked</h2>
         <p>
-          Published topics are ready for offline study. Your teacher can activate the
-          full module when it is time to use web lessons, progress,
-          and Main Activities online.
+          Ask your teacher to activate access to online lessons, progress, and Main
+          Activities.
         </p>
       </div>
-      <TopicPdfDownloads api={api} module={module} />
     </section>
   )
 }
@@ -523,19 +512,15 @@ function ModuleContents({
 }
 
 function TopicOverview({
-  api,
   completedLessonIds,
   data,
-  module,
   onOpenContents,
   onOpenLesson,
   startedLessonIds,
   topic,
 }: {
-  api: AuthedRequest
   completedLessonIds: Set<number>
   data: RouteData
-  module: RouteData['modules'][number]
   onOpenContents: () => void
   onOpenLesson: (lesson: ModuleLesson) => void
   startedLessonIds: Set<number>
@@ -590,7 +575,6 @@ function TopicOverview({
                 </span>
               </button>
             ) : null}
-            <TopicPdfButton api={api} module={module} topic={topic} />
           </div>
         </div>
         <div className="student-module-progress">
@@ -976,13 +960,6 @@ function StudentLessonReader({
             <Icon name="check" />
             <span>{completeButtonLabel}</span>
           </button>
-          {module ? (
-            <TopicPdfButton
-              api={api}
-              module={module}
-              topic={topic}
-            />
-          ) : null}
         </div>
       </section>
       {apiMessage ? <p className="admin-message">{apiMessage}</p> : null}

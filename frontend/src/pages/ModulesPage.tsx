@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { AuthedRequest, RouteData } from '../app/types'
+import type { RouteData } from '../app/types'
 import { Icon } from '../components/Icon'
-import { TopicPdfDownloads } from '../components/TopicPdfDownloads'
 import { EmptyState, Page, PageHeader, SearchBox, SkeletonCard } from '../components/ui'
 import type { Module, ScheduleStudent } from '../types'
 import { getLessonResumeTarget, lessonResumeActionLabel, lessonSearchText, lessonsForTopic, topicOwnSearchText, topicsForModule } from '../utils/modules'
@@ -10,7 +9,7 @@ import { moduleAccessLabel, moduleSubjectLabel } from '../utils/student'
 
 type ModuleContext = { type: 'CLASS' | 'PERSONAL'; enrollment?: ScheduleStudent }
 
-export function ModulesPage({ api, data }: { api: AuthedRequest; data: RouteData }) {
+export function ModulesPage({ data }: { data: RouteData }) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [contextModule, setContextModule] = useState<Module | null>(null)
@@ -49,14 +48,14 @@ export function ModulesPage({ api, data }: { api: AuthedRequest; data: RouteData
         <span className="student-module-library__count">{visibleModules.length} module{visibleModules.length === 1 ? '' : 's'}</span>
       </div>
       {visibleModules.length ? <div className="module-grid student-module-library__grid">
-        {visibleModules.map((module) => <StudentModuleCard api={api} contexts={contextsFor(module)} data={data} key={module.id} module={module} onOpen={() => openModule(module)} targetFor={targetFor} />)}
+        {visibleModules.map((module) => <StudentModuleCard contexts={contextsFor(module)} data={data} key={module.id} module={module} onOpen={() => openModule(module)} targetFor={targetFor} />)}
       </div> : <EmptyState icon={publishedModules.length ? 'search' : 'module'} title={publishedModules.length ? 'No matching modules' : 'No modules available'} message={publishedModules.length ? 'Try a different module, subject, topic, or lesson search.' : 'Modules will appear here when they are available for your active classes or access grants.'} />}
     </section>}
     {contextModule ? <ClassChoiceDialog module={contextModule} contexts={contextsFor(contextModule)} onClose={() => setContextModule(null)} onChoose={(context) => navigate(targetFor(contextModule, context))} /> : null}
   </Page>
 }
 
-function StudentModuleCard({ api, data, module, contexts, onOpen, targetFor }: { api: AuthedRequest; data: RouteData; module: Module; contexts: ModuleContext[]; onOpen: () => void; targetFor: (module: Module, context: ModuleContext, lesson?: { id: number; topic: number }) => string }) {
+function StudentModuleCard({ data, module, contexts, onOpen, targetFor }: { data: RouteData; module: Module; contexts: ModuleContext[]; onOpen: () => void; targetFor: (module: Module, context: ModuleContext, lesson?: { id: number; topic: number }) => string }) {
   const topics = topicsForModule(data.moduleTopics, module.id).filter((topic) => topic.is_published)
   const lessons = topics.flatMap((topic) => lessonsForTopic(data.moduleLessons, topic.id).filter((lesson) => lesson.is_published))
   const resumeContext = contexts.length === 1 ? contexts[0] : null
@@ -69,7 +68,7 @@ function StudentModuleCard({ api, data, module, contexts, onOpen, targetFor }: {
     <div className="student-module-card__meta"><span><Icon name="module" /> {topicCount} topic{topicCount === 1 ? '' : 's'}</span>{module.is_accessible ? <span><Icon name="book" /> {lessons.length} lesson{lessons.length === 1 ? '' : 's'}</span> : null}</div>
     {module.is_accessible ? <div className="student-module-card__actions">
       {resumeTarget && resumeContext ? <Link className="button button--primary" to={targetFor(module, resumeContext, resumeTarget.lesson)}><Icon name="arrow-right" /> {lessonResumeActionLabel(resumeTarget.mode)}</Link> : <button className="button button--primary" disabled={!contexts.length} onClick={onOpen} type="button"><Icon name="arrow-right" /> {!contexts.length ? 'No active class' : contexts.length > 1 ? 'Choose class' : 'Open module'}</button>}
-    </div> : <div className="student-module-card__locked"><p>Download published topics for offline study. Ask your teacher to activate online lessons and activities.</p><TopicPdfDownloads api={api} module={module} /></div>}
+    </div> : <div className="student-module-card__locked"><p>Ask your teacher to activate online access to this module.</p></div>}
   </article>
 }
 

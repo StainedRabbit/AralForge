@@ -620,7 +620,7 @@ class ModuleAccessApiTests(APITestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn(expected_id, {item['id'] for item in result_rows(response)})
 
-    def test_locked_student_downloads_topic_pdf(self):
+    def test_student_topic_pdf_downloads_are_disabled(self):
         topic = ModuleTopic.objects.create(
             module=self.paid_module,
             title='Downloadable Topic',
@@ -636,11 +636,7 @@ class ModuleAccessApiTests(APITestCase):
                 topic_response = self.client.get(
                     f'/api/modules/topics/{topic.id}/download_pdf/',
                 )
-                self.assertEqual(topic_response.status_code, 200)
-                self.assertEqual(
-                    b''.join(topic_response.streaming_content),
-                    b'%PDF-1.4 topic guide',
-                )
+                self.assertEqual(topic_response.status_code, 403)
 
                 self.client.force_authenticate(self.other_student)
                 denied = self.client.get(
@@ -648,7 +644,7 @@ class ModuleAccessApiTests(APITestCase):
                 )
                 self.assertEqual(denied.status_code, 403)
 
-    def test_activated_student_can_download_topic_pdf(self):
+    def test_activated_student_cannot_download_topic_pdf(self):
         ModuleAccess.objects.create(
             activated_by=self.teacher,
             module=self.paid_module,
@@ -671,11 +667,7 @@ class ModuleAccessApiTests(APITestCase):
                     f'/api/modules/topics/{topic.id}/download_pdf/',
                 )
 
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(
-                    b''.join(response.streaming_content),
-                    b'%PDF-1.4 topic guide',
-                )
+                self.assertEqual(response.status_code, 403)
 
     def test_advance_study_unlocks_child_content_and_reactivation_preserves_progress(self):
         topic = ModuleTopic.objects.create(
@@ -2724,7 +2716,7 @@ class PrintablePdfApiTests(APITestCase):
         self.assertIsNone(job.owner)
 
     def test_missing_pdf_download_queues_and_reports_generation_status(self):
-        self.client.force_authenticate(self.student)
+        self.client.force_authenticate(self.teacher)
 
         queued = self.client.get(
             f'/api/modules/topics/{self.topic.id}/download_pdf/',
@@ -2769,7 +2761,7 @@ class PrintablePdfApiTests(APITestCase):
                     b'%PDF-1.4 generated topic',
                 )
 
-    def test_concurrent_downloaders_share_a_topic_job_and_can_read_status(self):
+    def test_students_cannot_queue_topic_pdf_downloads(self):
         other_student = User.objects.create_user(
             username='pdf-student-two',
             password='testpass123',
@@ -2787,18 +2779,12 @@ class PrintablePdfApiTests(APITestCase):
         self.client.force_authenticate(other_student)
         second = self.client.get(f'/api/modules/topics/{self.topic.id}/download_pdf/')
 
-        self.assertEqual(first.status_code, 202)
-        self.assertEqual(second.status_code, 202)
-        self.assertEqual(first.data['job'], second.data['job'])
+        self.assertEqual(first.status_code, 403)
+        self.assertEqual(second.status_code, 403)
         self.assertEqual(
             BackgroundJob.objects.filter(idempotency_key=f'topic-pdf:{self.topic.id}').count(),
-            1,
+            0,
         )
-        status_response = self.client.get(
-            f'/api/modules/topics/{self.topic.id}/pdf_status/',
-        )
-        self.assertEqual(status_response.status_code, 200)
-        self.assertEqual(status_response.data['generation']['job'], first.data['job'])
 
     def test_pdf_status_protects_access_and_hides_student_failure_details(self):
         job = BackgroundJob.objects.create(

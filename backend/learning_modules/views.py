@@ -1092,6 +1092,8 @@ class ModuleTopicViewSet(viewsets.ModelViewSet):
         url_path='download_pdf',
     )
     def download_pdf(self, request, pk=None):
+        if not request.user.is_admin_teacher:
+            raise PermissionDenied('Student topic PDF downloads are temporarily disabled.')
         topic = accessible_topic_pdf(request, pk)
         if not topic:
             return response.Response({'detail': 'Topic not found.'}, status=404)
