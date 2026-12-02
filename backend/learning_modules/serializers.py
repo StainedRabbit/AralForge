@@ -118,6 +118,13 @@ def masked_pair_order(pair):
 class DownloadableModuleTopicSerializer(serializers.ModelSerializer):
     has_pdf = serializers.SerializerMethodField()
 
+    @staticmethod
+    def published_topics(queryset):
+        return queryset.filter(is_published=True).only(
+            'id', 'module_id', 'title', 'order', 'unit', 'competency_code',
+            'pdf_file', 'pdf_generated_at', 'pdf_is_outdated',
+        ).order_by('order', 'id')
+
     class Meta:
         model = ModuleTopic
         fields = (
@@ -268,7 +275,7 @@ class ModuleSerializer(serializers.ModelSerializer):
     def get_downloadable_topics(self, obj):
         topics = getattr(obj, '_published_topics', None)
         if topics is None:
-            topics = obj.topics.filter(is_published=True).order_by('order', 'id')
+            topics = DownloadableModuleTopicSerializer.published_topics(obj.topics.all())
         return DownloadableModuleTopicSerializer(topics, many=True).data
 
     def to_representation(self, instance):
@@ -291,6 +298,8 @@ class ModuleSerializer(serializers.ModelSerializer):
 
 class ModuleSummarySerializer(ModuleSerializer):
     """Bounded module list representation; full authoring content stays opt-in."""
+
+    model_fields = ('id', 'title', 'slug', 'subject', 'description', 'is_published', 'created_at', 'updated_at')
 
     class Meta(ModuleSerializer.Meta):
         fields = (

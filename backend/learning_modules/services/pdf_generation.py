@@ -86,7 +86,7 @@ def latest_topic_pdf_job(topic):
     return BackgroundJob.objects.filter(
         job_type=BackgroundJob.Type.PDF_GENERATION,
         idempotency_key=f'topic-pdf:{topic.id}',
-    ).order_by('-created_at', '-id').first()
+    ).only('id', 'status', 'error').order_by('-created_at', '-id').first()
 
 
 def render_pdf_to_model(instance, filename, context):

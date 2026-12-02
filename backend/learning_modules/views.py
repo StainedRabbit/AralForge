@@ -58,6 +58,7 @@ from .models import (
     user_has_module_class_access,
 )
 from .serializers import (
+    DownloadableModuleTopicSerializer,
     ModuleAccessSerializer,
     ModuleActivitySerializer,
     ModuleActivityAnswerSerializer,
@@ -180,7 +181,7 @@ def serialize_attempt_with_state(attempt, request, *, created=False):
         student=attempt.student,
         context_type=attempt.context_type,
         schedule=attempt.schedule,
-    ).select_related('activity')
+    ).defer('question_snapshot', 'draft_answers')
     attempt_reset = latest_activity_attempt_reset(
         attempt.activity,
         attempt.student,
@@ -377,13 +378,27 @@ class ModuleViewSet(viewsets.ModelViewSet):
     search_fields = ('title', 'description', 'slug')
 
     def get_queryset(self):
-        published_topics = Prefetch(
-            'topics',
-            queryset=ModuleTopic.objects.filter(is_published=True).order_by('order', 'id'),
-            to_attr='_published_topics',
-        )
-        prefetches = ['subjects', published_topics]
-        if self.request.user.is_authenticated and not self.request.user.is_admin_teacher:
+        state_only = self.action == 'workspace' and self.request.query_params.get('view') == 'state'
+        summary = self.get_serializer_class() is ModuleSummarySerializer
+        queryset = Module.objects.all()
+        if state_only:
+            queryset = queryset.only('id', 'subject_id')
+        elif summary:
+            queryset = queryset.only(*ModuleSummarySerializer.model_fields)
+
+        prefetches = []
+        if not state_only:
+            prefetches = [
+                'subjects',
+                Prefetch(
+                    'topics',
+                    queryset=DownloadableModuleTopicSerializer.published_topics(
+                        ModuleTopic.objects.all(),
+                    ),
+                    to_attr='_published_topics',
+                ),
+            ]
+        if not state_only and self.request.user.is_authenticated and not self.request.user.is_admin_teacher:
             prefetches.append(Prefetch(
                 'access_grants',
                 queryset=ModuleAccess.objects.filter(
@@ -391,10 +406,12 @@ class ModuleViewSet(viewsets.ModelViewSet):
                     is_active=True,
                     activated_by__isnull=False,
                     expires_at__gt=timezone.now(),
-                ).select_related('activated_by').order_by('-updated_at'),
+                ).only(
+                    'module_id', 'access_type', 'is_active', 'activated_by_id', 'expires_at',
+                ).order_by('-updated_at'),
                 to_attr='_current_user_grants',
             ))
-        queryset = Module.objects.select_related('subject').prefetch_related(*prefetches)
+        queryset = queryset.prefetch_related(*prefetches)
 
         if self.request.user.is_admin_teacher:
             return queryset
@@ -547,7 +564,12 @@ class ModuleViewSet(viewsets.ModelViewSet):
                 | Q(lesson__is_published=True, lesson__topic__is_published=True)
             )
             context_type, schedule = request_learning_context(request, module)
-        activities = list(activities)
+        if include_content:
+            activities = list(activities)
+        elif not request.user.is_admin_teacher:
+            activities = list(activities.select_related('module').only(
+                'id', 'max_attempts', 'passing_score', 'module__subject_id',
+            ))
         content_data = {}
         if include_content:
             examples = ModuleLessonExample.objects.filter(lesson__in=lessons)
@@ -854,8 +876,9 @@ def pdf_file_response(instance, missing_message):
 
 
 def accessible_topic_pdf(request, pk):
-    topic = ModuleTopic.objects.select_related('module').prefetch_related(
-        'module__subjects',
+    topic = ModuleTopic.objects.select_related('module').only(
+        'id', 'is_published', 'pdf_file', 'pdf_generated_at', 'pdf_is_outdated',
+        'module__id', 'module__is_published', 'module__subject_id',
     ).filter(pk=pk).first()
     if not topic or (
         not request.user.is_admin_teacher
@@ -1271,14 +1294,19 @@ class ModuleActivityViewSet(viewsets.ModelViewSet):
     search_fields = ('title', 'instructions')
 
     def get_queryset(self):
-        queryset = ModuleActivity.objects.select_related(
-            'module',
-            'topic',
-            'topic__module',
-            'lesson',
-            'lesson__topic',
-            'lesson__topic__module',
-        )
+        if self.action == 'workspace' and self.request.query_params.get('view') == 'state':
+            queryset = ModuleActivity.objects.select_related('module').only(
+                'id', 'max_attempts', 'passing_score', 'module__subject_id',
+            )
+        else:
+            queryset = ModuleActivity.objects.select_related(
+                'module',
+                'topic',
+                'topic__module',
+                'lesson',
+                'lesson__topic',
+                'lesson__topic__module',
+            )
 
         if self.request.user.is_admin_teacher:
             return queryset
@@ -1677,7 +1705,9 @@ class ModuleActivityViewSet(viewsets.ModelViewSet):
             }
         state_data = {}
         if include_state:
-            attempts = ModuleActivityAttempt.objects.filter(activity=activity)
+            attempts = ModuleActivityAttempt.objects.filter(activity=activity).defer(
+                'question_snapshot', 'draft_answers',
+            )
             submissions = ModuleActivitySubmission.objects.filter(activity=activity)
             if not request.user.is_admin_teacher:
                 attempts = attempts.filter(

@@ -59,7 +59,7 @@ class BackgroundJobViewSet(
         )
 
     def get_queryset(self):
-        queryset = BackgroundJob.objects.select_related('owner')
+        queryset = BackgroundJob.objects.only(*BackgroundJobSerializer.Meta.fields)
         if self.request.user.role == self.request.user.Role.ADMIN or self.request.user.is_superuser:
             return queryset
         return queryset.filter(owner=self.request.user)
@@ -67,7 +67,7 @@ class BackgroundJobViewSet(
     def retrieve(self, request, *args, **kwargs):
         job = self.get_object()
         if expire_pending_roster_imports(BackgroundJob.objects.filter(pk=job.pk)):
-            job.refresh_from_db()
+            job.refresh_from_db(fields=('status', 'error', 'finished_at'))
         return Response(self.get_serializer(job).data)
 
 
