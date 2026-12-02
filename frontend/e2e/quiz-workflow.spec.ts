@@ -513,7 +513,9 @@ test('published editor conflict preserves recovery actions', async ({ page }, te
   await expect(editor.getByText('Unpublished changes', { exact: true })).toBeVisible()
   await editor.getByRole('button', { name: 'Publish changes' }).click()
 
-  await expect(editor.getByRole('alert')).toContainText('A newer server revision is available')
+  await expect(
+    editor.getByRole('alert').filter({ hasText: 'A newer server revision is available' }),
+  ).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Download local draft' })).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Reload server version' })).toBeVisible()
   const download = page.waitForEvent('download')

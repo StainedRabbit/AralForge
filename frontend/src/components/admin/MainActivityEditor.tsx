@@ -543,7 +543,7 @@ export function MainActivityEditor({
         title="Quiz"
       />
 
-      {saveState === 'error' || recoveryError ? (
+      {(saveState === 'error' && !revisionConflict) || recoveryError ? (
         <section className="activity-readiness activity-readiness--warning" role="alert">
           <p>{recoveryError || 'Your quiz has not been saved to the server. Download a copy before leaving; retry saving when the server is available.'}</p>
           <div className="lesson-editor__actions">
@@ -555,7 +555,7 @@ export function MainActivityEditor({
 
       <div className="activity-readiness-strip" aria-label="Quiz readiness summary">
         <span className={!dirty && saveState === 'saved' ? 'status-badge status-badge--ready' : 'status-badge'}>
-          {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : dirty && activity?.is_published ? 'Unpublished changes' : dirty ? 'Unsaved changes' : 'Saved'}
+          {saveState === 'saving' ? 'Saving…' : revisionConflict ? 'Version conflict' : saveState === 'error' ? 'Save failed' : dirty && activity?.is_published ? 'Unpublished changes' : dirty ? 'Unsaved changes' : 'Saved'}
         </span>
         <span className={isPublished ? 'status-badge status-badge--ready' : 'status-badge'}>
           {isPublished ? 'Published' : 'Draft'}
