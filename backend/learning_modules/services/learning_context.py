@@ -25,7 +25,7 @@ def active_matching_enrollments(user, module):
         'schedule__subject',
         'schedule__school_year_semester',
         'schedule__school_year_semester__school_year',
-    )
+    ).order_by('schedule__start_time', 'schedule_id')
 
 
 def resolve_learning_context(user, module, *, schedule=None, context_type=None):
