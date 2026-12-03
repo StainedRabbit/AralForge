@@ -108,7 +108,7 @@ export function AuthenticatedApp({ session, setSession, onLogout, onSessionExpir
         <Routes>
           <Route path="/" element={<DashboardPage api={api} currentUser={user} />} />
           <Route path="/classes" element={scoped(['schedules','enrollments'], data => <ClassesPage data={data} />)} />
-          <Route path="/modules" element={scoped(['modules','moduleTopics','moduleLessons','lessonProgress','subjects','enrollments'], data => <ModulesPage api={api} data={data} />)} />
+          <Route path="/modules" element={scoped(['modules','moduleTopics','moduleLessons','lessonProgress','subjects','enrollments'], data => <ModulesPage data={data} />)} />
           <Route path="/modules/:moduleId" element={<ModuleWorkspaceRoute api={api} currentUser={user} profile={profile} />} />
           <Route path="/activities/:activityId" element={<ActivityWorkspaceRoute api={api} currentUser={user} profile={profile} />} />
           <Route path="/assessments/*" element={<Navigate to="/modules" replace />} />
