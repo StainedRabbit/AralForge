@@ -110,7 +110,7 @@ test('student module search icon remains inside the full-width mobile field', as
 })
 
 
-test('locked enrolled module exposes topic downloads but no online content', async ({ page }) => {
+test('locked enrolled module hides downloads and online content', async ({ page }) => {
   await signIn(page)
   await page.goto('/modules')
   const moduleCard = page.locator('.student-module-card').filter({
@@ -118,9 +118,8 @@ test('locked enrolled module exposes topic downloads but no online content', asy
   })
 
   await expect(moduleCard).toBeVisible()
-  await expect(moduleCard).toContainText('Download published topics for offline study.')
-  await expect(moduleCard.getByText('Quiz Workflow Topic', { exact: true })).toBeVisible()
-  await expect(moduleCard.getByRole('button', { name: 'Download Topic PDF' })).toBeVisible()
+  await expect(moduleCard).toContainText('Ask your teacher to activate online access to this module.')
+  await expect(moduleCard.getByRole('button', { name: 'Download Topic PDF' })).toHaveCount(0)
   await expect(moduleCard.locator('a[href*="lesson="]')).toHaveCount(0)
 
   await expect(moduleCard.getByRole('link')).toHaveCount(0)
