@@ -2,7 +2,9 @@ import logging
 import os
 from time import perf_counter
 
+from django.conf import settings
 from django.db import connection
+from django.http import JsonResponse
 
 
 logger = logging.getLogger('aralforge.performance')
@@ -21,6 +23,23 @@ class ApiSecurityHeadersMiddleware:
             response.setdefault('X-Content-Type-Options', 'nosniff')
             response.setdefault('Cross-Origin-Resource-Policy', 'same-site')
         return response
+
+
+class DatabaseMaintenanceMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if not settings.DATABASE_MAINTENANCE_MODE:
+            return self.get_response(request)
+        if request.method == 'GET' and request.path_info == '/api/health/':
+            return self.get_response(request)
+
+        return JsonResponse(
+            {'detail': 'AralForge is undergoing database maintenance. Please try again shortly.'},
+            status=503,
+            headers={'Cache-Control': 'no-store', 'Retry-After': '300'},
+        )
 
 
 class DatabaseTiming:

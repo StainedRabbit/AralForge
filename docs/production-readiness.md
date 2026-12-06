@@ -3,9 +3,11 @@
 AralForge deploys as two isolated environments:
 
 - `main` deploys staging: Cloudflare frontend, Railway API, Supabase PostgreSQL, and private Cloudflare R2 storage.
-- `production` deploys production with separate services, database, bucket, and secrets.
+- `production` deploys production with separate services, secrets, private Railway PostgreSQL, and private Cloudflare R2 media storage. A separate private Railway bucket holds encrypted database backups.
 
 Production is promoted by pushing the exact staging-validated commit to `production`; do not merge additional changes during promotion.
+
+Use the [Supabase-to-Railway PostgreSQL cutover runbook](railway-postgres-cutover.md) for existing PostgreSQL deployments. The SQLite export and import steps below document the original bootstrap.
 
 ## Required configuration
 
@@ -13,7 +15,9 @@ Railway requires these values for each environment:
 
 - `DEBUG=False`
 - `SECRET_KEY` (unique per environment)
-- `DATABASE_URL` (PostgreSQL only)
+- `DATABASE_URL` (PostgreSQL only). Production uses the private `aralforge-postgres.railway.internal` hostname and requires TLS.
+- `PGPASSWORD` when the URL omits the password. In production, reference the Railway PostgreSQL service's `POSTGRES_PASSWORD` from both the API and Celery worker.
+- `DATABASE_MAINTENANCE_MODE=False` (enable temporarily on the API during a database cutover)
 - `ALLOWED_HOSTS`
 - `CORS_ALLOWED_ORIGINS` (only the exact frontend origins)
 - `CORS_ALLOWED_ORIGIN_REGEXES` (leave empty unless a reviewed, narrowly scoped pattern is required)
@@ -114,7 +118,7 @@ For rollback, deploy the previous frontend and configure its legacy absolute Rai
 
 Never place production values in `.env`, GitHub Actions, fixtures, screenshots, or support messages. S3-compatible storage access keys are server-only and the R2 media buckets must remain private.
 
-## Secure source-data export
+## Original SQLite source-data export
 
 Before migration, stop writes to the SQLite source and create an off-repository backup:
 
@@ -139,7 +143,7 @@ python manage.py dumpdata `
 
 Encrypt the backup directory with the organization-approved encryption tool before transferring it. Record SHA-256 hashes and never commit the artifacts.
 
-## Staging migration
+## Original staging bootstrap
 
 1. Create the staging Supabase database and private Cloudflare R2 `aralforge-media-staging` bucket. Generate server-only S3-compatible keys.
 2. Deploy the Railway staging API and provide every required environment value.
@@ -230,14 +234,15 @@ Railway metrics and HTTP logs at the same timestamps:
 - Low Railway upstream duration with high total duration: inspect edge/network
   routing.
 
-This deployment uses Supabase PostgreSQL, so `postgres.railway.internal` is not
-a valid database hostname. Keep the Railway API and Supabase project in nearby
-regions and use the reviewed Supabase connection endpoint. A
-`*.railway.internal` hostname applies only to a database service in the same
-Railway project and environment. After collecting the sample, restore
-`API_DB_TIMING_ENABLED=False` and redeploy.
+For Supabase-backed deployments, keep the Railway API and Supabase project in
+nearby regions and use the reviewed Supabase connection endpoint. For
+Railway-backed deployments, use the database's `*.railway.internal` hostname
+within the same Railway project and environment. After collecting the sample,
+restore `API_DB_TIMING_ENABLED=False` and redeploy.
 
-## Production promotion and rollback
+## Original production bootstrap and rollback
+
+For the live Railway PostgreSQL deployment, use the [cutover and recovery runbook](railway-postgres-cutover.md). The following steps describe the original Supabase bootstrap.
 
 1. Freeze source writes and repeat the encrypted database/media backups.
 2. Import the final data into the separate production Supabase project and private Cloudflare R2 `aralforge-media-production` bucket.

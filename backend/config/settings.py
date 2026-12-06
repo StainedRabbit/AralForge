@@ -1,6 +1,6 @@
 import os
 import re
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 from pathlib import Path
 
@@ -134,9 +134,9 @@ def database_config(database_url, sqlite_path):
     if parsed.scheme in {'postgres', 'postgresql'}:
         return {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': parsed.path.lstrip('/'),
-            'USER': parsed.username or '',
-            'PASSWORD': parsed.password or '',
+            'NAME': unquote(parsed.path.removeprefix('/')),
+            'USER': unquote(parsed.username or ''),
+            'PASSWORD': unquote(parsed.password or ''),
             'HOST': parsed.hostname or '',
             'PORT': str(parsed.port or ''),
             'OPTIONS': dict(parse_qsl(parsed.query)),
@@ -219,6 +219,7 @@ MIDDLEWARE = [
     'config.middleware.ApiSecurityHeadersMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'config.middleware.DatabaseMaintenanceMiddleware',
     'config.middleware.RequestTimingMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -252,6 +253,7 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
 DATABASE_URL = os.getenv('DATABASE_URL', '')
+DATABASE_MAINTENANCE_MODE = env_bool('DATABASE_MAINTENANCE_MODE')
 DATABASES = {'default': database_config(DATABASE_URL, BASE_DIR / 'db.sqlite3')}
 
 REDIS_URL = os.getenv('REDIS_URL', '')

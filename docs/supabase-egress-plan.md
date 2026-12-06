@@ -1,8 +1,10 @@
 # Supabase egress plan
 
+Use this baseline to measure the [PostgreSQL cutover to Railway](railway-postgres-cutover.md).
+
 ## 1. Reduce database transfers
 
-AralForge connects to Supabase PostgreSQL through Django. The repository documents R2 as the production media store. Confirm the live provider settings and check the Supabase usage breakdown before spending time on Storage changes.
+Before the December 5, 2026 cutover, production Django connected to Supabase PostgreSQL. It now uses private Railway PostgreSQL. Cloudflare R2 continues to serve media. Include the one-time cutover dump when reading Supabase's usage chart for the migration week.
 
 The first rollout trims established read paths while keeping the API response shapes and access checks:
 
@@ -14,7 +16,7 @@ The first rollout trims established read paths while keeping the API response sh
 
 In Supabase **Organization → Usage**, select AralForge and record the daily egress breakdown for a representative school week. Use the Shared Pooler series if Django connects through Supavisor. Record request counts for module summaries, module and quiz state, job status, and PDF status from the application logs. Record full backup runs separately.
 
-After rollout, compare the same series over the next comparable school week. Compare bytes per request for those routes in staging where possible, and compare production egress against request volume and backup activity. The dashboard aggregates by service, so the production series alone cannot attribute savings to one route.
+After cutover, compare the same Supabase series over the next comparable school week. Check for residual production database traffic and compare it against API request volume and backup activity. Use Railway usage to track database resource and backup costs. The dashboard aggregates by service, so the production series alone cannot attribute savings to one route.
 
 Check that a teacher can open the module catalog and poll a PDF job, and that a student can open a module, resume a draft, and view attempt history. If there is a regression, revert the egress commit and redeploy the previous application build. The change requires no database migration.
 

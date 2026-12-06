@@ -94,3 +94,15 @@ test('upstream connection failure returns a recoverable uncached API error', asy
   assert.equal(response.headers.get('Cache-Control'), 'no-store')
   assert.deepEqual(await response.json(), { detail: 'The API connection is temporarily unavailable.' })
 })
+
+test('the proxy forwards a maintenance response and its retry interval', async () => {
+  const request = new Request('https://aralforge.com/api/auth/token/refresh/', { method: 'POST' })
+  const status = { detail: 'AralForge is undergoing database maintenance. Please try again shortly.' }
+  const response = await handleRequest(request, env, async () =>
+    Response.json(status, { status: 503, headers: { 'Retry-After': '300' } }),
+  )
+  assert.equal(response.status, 503)
+  assert.equal(response.headers.get('Retry-After'), '300')
+  assert.equal(response.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store')
+  assert.deepEqual(await response.json(), status)
+})

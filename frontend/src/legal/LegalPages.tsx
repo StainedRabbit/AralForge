@@ -82,7 +82,7 @@ function PrivacyNotice() {
         <p>Applicable processing grounds must be documented by the school and operator. Privacy acknowledgment is not presented as blanket consent, and optional future uses require their own lawful basis and review.</p>
       </LegalSection>
       <LegalSection title="Who may receive or process data">
-        <p>Access is limited to the student, authorized school personnel, the service operator, and contracted providers that support hosting and storage. Current infrastructure categories include Cloudflare frontend and private object storage, Railway application and worker hosting, Supabase PostgreSQL, and Redis/background processing. Provider contracts, locations, subprocessors, and transfer safeguards must be verified before production.</p>
+        <p>Access is limited to the student, authorized school personnel, the service operator, and contracted providers that support hosting and storage. Cloudflare provides production frontend hosting and private media storage. Railway hosts the production application, background processing, PostgreSQL database, Redis, and encrypted database backups. The former Supabase production database is retained temporarily for migration verification and recovery. Provider contracts, locations, subprocessors, and transfer safeguards must be verified before production.</p>
         <p>AralForge does not sell student data. Advertising, analytics, marketing trackers, payment processing, subscriptions, refunds, and public registration are excluded from this launch scope. Future commercial features require separate review and approval.</p>
       </LegalSection>
       <LegalSection title="Retention and security">

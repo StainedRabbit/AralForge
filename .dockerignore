@@ -4,6 +4,7 @@
 **/__pycache__
 **/*.pyc
 backend/*.sqlite3
+backend/sqlite_export_for_postgres.json
 backend/backups
 backend/media
 backend/e2e_media

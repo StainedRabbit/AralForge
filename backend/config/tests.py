@@ -15,6 +15,7 @@ from config.object_storage import (
 )
 from config.settings import (
     append_unique,
+    database_config,
     env_bounded_int,
     env_origin_list,
     env_regex_list,
@@ -88,6 +89,19 @@ class DeploymentEnvironmentTests(SimpleTestCase):
             load_env_file(env_path)
 
         self.assertEqual(os.environ['ARALFORGE_TEST_SETTING'], 'platform-value')
+
+    def test_private_postgres_url_decodes_credentials_and_database_name(self):
+        database = database_config(
+            'postgresql://aral%40forge:p%3Aa%25%2B@postgres.railway.internal:5432/aral%20forge?sslmode=require',
+            'db.sqlite3',
+        )
+
+        self.assertEqual(database['NAME'], 'aral forge')
+        self.assertEqual(database['USER'], 'aral@forge')
+        self.assertEqual(database['PASSWORD'], 'p:a%+')
+        self.assertEqual(database['HOST'], 'postgres.railway.internal')
+        self.assertEqual(database['PORT'], '5432')
+        self.assertEqual(database['OPTIONS'], {'sslmode': 'require'})
 
     @patch.dict(
         os.environ,
@@ -218,6 +232,7 @@ class HealthCheckTests(SimpleTestCase):
     databases = {'default'}
 
     @override_settings(
+        DATABASE_MAINTENANCE_MODE=True,
         SECURE_SSL_REDIRECT=True,
         SECURE_REDIRECT_EXEMPT=[r'^api/health/$'],
     )
@@ -234,6 +249,36 @@ class HealthCheckTests(SimpleTestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json(), {'status': 'unavailable'})
         mocked_cursor.assert_called_once_with()
+
+
+class DatabaseMaintenanceTests(SimpleTestCase):
+    @override_settings(
+        DATABASE_MAINTENANCE_MODE=True,
+        CORS_ALLOWED_ORIGINS=['https://frontend.example.test'],
+    )
+    def test_maintenance_blocks_application_requests_before_they_can_use_the_database(self):
+        for method, path in (
+            ('GET', '/api/jobs/'),
+            ('POST', '/api/auth/token/'),
+            ('POST', '/api/auth/token/refresh/'),
+            ('GET', '/admin/'),
+            ('POST', '/api/health/'),
+        ):
+            with self.subTest(method=method, path=path):
+                response = self.client.generic(
+                    method, path, headers={'Origin': 'https://frontend.example.test'}
+                )
+                self.assertEqual(response.status_code, 503)
+                self.assertIn('maintenance', response.json()['detail'])
+                self.assertEqual(response['Cache-Control'], 'no-store')
+                self.assertEqual(response['Retry-After'], '300')
+                self.assertEqual(response['Access-Control-Allow-Origin'], 'https://frontend.example.test')
+                self.assertFalse(response.cookies)
+
+    @override_settings(DATABASE_MAINTENANCE_MODE=False)
+    def test_maintenance_disabled_routes_requests_to_the_application(self):
+        response = self.client.get('/api/auth/csrf/')
+        self.assertEqual(response.status_code, 200)
 
 
 class RequestTimingMiddlewareTests(SimpleTestCase):

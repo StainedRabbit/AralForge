@@ -34,6 +34,7 @@ COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend ./backend
+COPY scripts/postgres_migration.py ./scripts/postgres_migration.py
 COPY frontend/public/lesson-assets ./frontend/public/lesson-assets
 
 RUN SECRET_KEY=django-build-only DEBUG=True python backend/manage.py collectstatic --noinput \
