@@ -2765,17 +2765,11 @@ class PrintablePdfApiTests(APITestCase):
                     b'%PDF-1.4 generated topic',
                 )
 
-    def test_students_cannot_queue_topic_pdf_downloads(self):
+    def test_authorized_students_can_queue_topic_pdf_downloads(self):
         other_student = User.objects.create_user(
             username='pdf-student-two',
             password='testpass123',
             role=User.Role.STUDENT,
-        )
-        ModuleAccess.objects.create(
-            access_type=ModuleAccess.AccessType.ENROLLED,
-            activated_by=self.teacher,
-            module=self.module,
-            student=other_student,
         )
 
         self.client.force_authenticate(self.student)
@@ -2783,11 +2777,11 @@ class PrintablePdfApiTests(APITestCase):
         self.client.force_authenticate(other_student)
         second = self.client.get(f'/api/modules/topics/{self.topic.id}/download_pdf/')
 
-        self.assertEqual(first.status_code, 403)
+        self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 403)
         self.assertEqual(
             BackgroundJob.objects.filter(idempotency_key=f'topic-pdf:{self.topic.id}').count(),
-            0,
+            1,
         )
 
     def test_pdf_status_protects_access_and_hides_student_failure_details(self):
