@@ -620,7 +620,7 @@ class ModuleAccessApiTests(APITestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn(expected_id, {item['id'] for item in result_rows(response)})
 
-    def test_student_topic_pdf_downloads_are_disabled(self):
+    def test_student_with_module_access_can_download_topic_pdf(self):
         topic = ModuleTopic.objects.create(
             module=self.paid_module,
             title='Downloadable Topic',
@@ -636,7 +636,11 @@ class ModuleAccessApiTests(APITestCase):
                 topic_response = self.client.get(
                     f'/api/modules/topics/{topic.id}/download_pdf/',
                 )
-                self.assertEqual(topic_response.status_code, 403)
+                self.assertEqual(topic_response.status_code, 200)
+                self.assertEqual(
+                    b''.join(topic_response.streaming_content),
+                    b'%PDF-1.4 topic guide',
+                )
 
                 self.client.force_authenticate(self.other_student)
                 denied = self.client.get(
@@ -644,7 +648,7 @@ class ModuleAccessApiTests(APITestCase):
                 )
                 self.assertEqual(denied.status_code, 403)
 
-    def test_activated_student_cannot_download_topic_pdf(self):
+    def test_activated_student_can_download_topic_pdf(self):
         ModuleAccess.objects.create(
             activated_by=self.teacher,
             module=self.paid_module,
@@ -667,7 +671,7 @@ class ModuleAccessApiTests(APITestCase):
                     f'/api/modules/topics/{topic.id}/download_pdf/',
                 )
 
-                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.status_code, 200)
 
     def test_advance_study_unlocks_child_content_and_reactivation_preserves_progress(self):
         topic = ModuleTopic.objects.create(

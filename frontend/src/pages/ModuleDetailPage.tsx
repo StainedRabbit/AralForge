@@ -10,6 +10,7 @@ import { NotFoundState, Page, PageHeader } from '../components/ui'
 import { useActiveLessonSection } from '../hooks/useActiveLessonSection'
 import type { ModuleLesson, ModuleTopic } from '../types'
 import { toErrorMessage } from '../utils/format'
+import { requestTopicPdfDownload } from '../utils/topicPdf'
 import {
   getLessonResumeTarget,
   getLessonSections,
@@ -53,6 +54,8 @@ export function ModuleDetailPage({
   const [progressMessage, setProgressMessage] = useState('')
   const [savingProgress, setSavingProgress] = useState(false)
   const [focusMode, setFocusMode] = useState(false)
+  const [topicPdfBusy, setTopicPdfBusy] = useState(false)
+  const [topicPdfMessage, setTopicPdfMessage] = useState('')
   const module = data.modules.find((item) => item.id === Number(moduleId))
   const topics = topicsForModule(data.moduleTopics, module?.id ?? null).filter(
     (topic) => topic.is_published,
@@ -229,6 +232,27 @@ export function ModuleDetailPage({
     setSearchParams(withLearningContext({ topic: String(topic.id) }, learningContext))
   }
 
+  async function downloadTopicPdf(topic: ModuleTopic) {
+    setTopicPdfBusy(true)
+    setTopicPdfMessage('')
+    try {
+      const blob = await requestTopicPdfDownload(api, topic.id, {
+        onStatus: setTopicPdfMessage,
+      })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${topic.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'topic'}.pdf`
+      link.click()
+      URL.revokeObjectURL(url)
+      setTopicPdfMessage('')
+    } catch (error) {
+      setTopicPdfMessage(toErrorMessage(error))
+    } finally {
+      setTopicPdfBusy(false)
+    }
+  }
+
   function openContents() {
     setFocusMode(false)
     setSearchParams(withLearningContext({}, learningContext))
@@ -334,7 +358,10 @@ export function ModuleDetailPage({
           data={data}
           onOpenContents={openContents}
           onOpenLesson={openLesson}
+          onDownloadTopicPdf={() => void downloadTopicPdf(selectedTopic)}
           startedLessonIds={startedLessonIds}
+          topicPdfBusy={topicPdfBusy}
+          topicPdfMessage={topicPdfMessage}
           topic={selectedTopic}
         />
       ) : (
@@ -514,16 +541,22 @@ function ModuleContents({
 function TopicOverview({
   completedLessonIds,
   data,
+  onDownloadTopicPdf,
   onOpenContents,
   onOpenLesson,
   startedLessonIds,
+  topicPdfBusy,
+  topicPdfMessage,
   topic,
 }: {
   completedLessonIds: Set<number>
   data: RouteData
+  onDownloadTopicPdf: () => void
   onOpenContents: () => void
   onOpenLesson: (lesson: ModuleLesson) => void
   startedLessonIds: Set<number>
+  topicPdfBusy: boolean
+  topicPdfMessage: string
   topic: ModuleTopic
 }) {
   const lessons = lessonsForTopic(data.moduleLessons, topic.id).filter(
@@ -562,6 +595,15 @@ function TopicOverview({
             <RichLessonText value={topic.overview} />
           </div>
           <div className="student-lesson-context__actions">
+            <button
+              className="button button--secondary"
+              disabled={topicPdfBusy}
+              onClick={onDownloadTopicPdf}
+              type="button"
+            >
+              <Icon name="file" />
+              <span>{topicPdfBusy ? 'Preparing PDF...' : 'Download Topic PDF'}</span>
+            </button>
             {resumeTarget ? (
               <button
                 className="button button--primary lesson-resume-action"
@@ -575,6 +617,7 @@ function TopicOverview({
                 </span>
               </button>
             ) : null}
+            {topicPdfMessage ? <small aria-live="polite" role="status">{topicPdfMessage}</small> : null}
           </div>
         </div>
         <div className="student-module-progress">

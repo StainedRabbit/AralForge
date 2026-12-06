@@ -741,7 +741,7 @@ test('starts, resumes, continues, and reviews lessons from module pages', async 
   await page.getByRole('button', { name: 'Module Contents', exact: true }).first().click()
   await expect(page.getByRole('button', { name: /Resume Lesson.*Resume Basics/ })).toBeVisible()
   await page.getByRole('button', { name: 'View topic overview' }).click()
-  await expect(page.getByRole('button', { name: 'Download Topic PDF' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Download Topic PDF' })).toBeVisible()
   await page.getByRole('button', { name: 'Module Contents', exact: true }).first().click()
 
   await page.goto(moduleLibraryUrl)
