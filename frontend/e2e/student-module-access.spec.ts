@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 
-async function signIn(page: Page) {
+async function signIn(page: Page, studentNumber = 'E2E-001') {
   await page.goto('/')
-  await page.getByLabel('Student number').fill('E2E-001')
+  await page.getByLabel('Student number').fill(studentNumber)
   await page.getByLabel('Password', { exact: true }).fill('e2e-password')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeHidden()
@@ -110,8 +110,8 @@ test('student module search icon remains inside the full-width mobile field', as
 })
 
 
-test('locked enrolled module hides downloads and online content', async ({ page }) => {
-  await signIn(page)
+test('locked enrolled module allows topic PDFs but hides online content', async ({ page }) => {
+  await signIn(page, 'E2E-002')
   await page.goto('/modules')
   const moduleCard = page.locator('.student-module-card').filter({
     has: page.getByRole('heading', { name: 'E2E Quiz Workflow' }),
@@ -120,6 +120,8 @@ test('locked enrolled module hides downloads and online content', async ({ page 
   await expect(moduleCard).toBeVisible()
   await expect(moduleCard).toContainText('Ask your teacher to activate online access to this module.')
   await expect(moduleCard.getByRole('button', { name: 'Download Topic PDF' })).toHaveCount(0)
+  await moduleCard.locator('summary').click()
+  await expect(moduleCard.getByRole('button', { name: 'Download PDF' })).toBeVisible()
   await expect(moduleCard.locator('a[href*="lesson="]')).toHaveCount(0)
 
   await expect(moduleCard.getByRole('link')).toHaveCount(0)

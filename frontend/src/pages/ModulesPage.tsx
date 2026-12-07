@@ -90,7 +90,7 @@ function StudentModuleCard({ api, data, module, contexts, onOpen, targetFor }: {
     {module.is_accessible ? <div className="student-module-card__actions">
       {resumeTarget && resumeContext ? <Link className="button button--primary" to={targetFor(module, resumeContext, resumeTarget.lesson)}><Icon name="arrow-right" /> {lessonResumeActionLabel(resumeTarget.mode)}</Link> : <button className="button button--primary" disabled={!contexts.length} onClick={onOpen} type="button"><Icon name="arrow-right" /> {!contexts.length ? 'No active class' : contexts.length > 1 ? 'Choose class' : 'Open module'}</button>}
     </div> : <div className="student-module-card__locked">
-      <p>Ask your teacher to activate online access to lessons. Topic PDFs are available to students in an active class for this module.</p>
+      <p>Ask your teacher to activate online access to this module. Students in an active class for this module can download topic PDFs.</p>
       {contexts.length && module.downloadable_topics.length ? <details className="locked-topic-downloads">
         <summary>Download topic PDFs ({module.downloadable_topics.length})</summary>
         {module.downloadable_topics.map((topic) => <article className="locked-topic-download" key={topic.id}>

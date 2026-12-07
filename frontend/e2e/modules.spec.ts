@@ -734,7 +734,7 @@ test('starts, resumes, continues, and reviews lessons from module pages', async 
   await progressPromise
   await expect(page.getByRole('heading', { name: 'Resume Basics' })).toBeVisible()
   await expect(page.getByText('Current', { exact: true }).first()).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Download Topic PDF' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Download Topic PDF' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Download Module PDF' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Download Printable PDF' })).toHaveCount(0)
 
