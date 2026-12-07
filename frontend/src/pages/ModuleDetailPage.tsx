@@ -338,6 +338,7 @@ export function ModuleDetailPage({
           data={data}
           focusMode={focusMode}
           lesson={selectedLesson}
+          onDownloadTopicPdf={() => void downloadTopicPdf(selectedTopic)}
           onOpenContents={openContents}
           onOpenTopic={() => openTopic(selectedTopic)}
           onSelectLesson={openLesson}
@@ -348,6 +349,8 @@ export function ModuleDetailPage({
           savingProgress={savingProgress}
           startedLessonIds={startedLessonIds}
           topic={selectedTopic}
+          topicPdfBusy={topicPdfBusy}
+          topicPdfMessage={topicPdfMessage}
           topicLessons={lessonsForTopic(data.moduleLessons, selectedTopic.id).filter(
             (lesson) => lesson.is_published,
           )}
@@ -719,6 +722,7 @@ function StudentLessonReader({
   data,
   focusMode,
   lesson,
+  onDownloadTopicPdf,
   onOpenContents,
   onOpenTopic,
   onSelectLesson,
@@ -729,6 +733,8 @@ function StudentLessonReader({
   savingProgress,
   startedLessonIds,
   topic,
+  topicPdfBusy,
+  topicPdfMessage,
   topicLessons,
 }: {
   api: AuthedRequest
@@ -738,6 +744,7 @@ function StudentLessonReader({
   data: RouteData
   focusMode: boolean
   lesson: ModuleLesson
+  onDownloadTopicPdf: () => void
   onOpenContents: () => void
   onOpenTopic: () => void
   onSelectLesson: (lesson: ModuleLesson) => void
@@ -748,6 +755,8 @@ function StudentLessonReader({
   savingProgress: boolean
   startedLessonIds: Set<number>
   topic: ModuleTopic
+  topicPdfBusy: boolean
+  topicPdfMessage: string
   topicLessons: ModuleLesson[]
 }) {
   const [sectionContainer, setSectionContainer] = useState<HTMLElement | null>(null)
@@ -983,6 +992,16 @@ function StudentLessonReader({
           <p>{topic.essential_question || topic.overview}</p>
         </div>
         <div className="student-lesson-context__actions">
+          <button
+            className="button button--secondary"
+            disabled={topicPdfBusy}
+            onClick={onDownloadTopicPdf}
+            type="button"
+          >
+            <Icon name="file" />
+            <span>{topicPdfBusy ? 'Preparing PDF...' : 'Download Topic PDF'}</span>
+          </button>
+          {topicPdfMessage ? <small aria-live="polite" role="status">{topicPdfMessage}</small> : null}
           {!focusMode ? (
             <button
               className="button button--secondary"
