@@ -1,17 +1,33 @@
-from decimal import Decimal, InvalidOperation
-
 from django.db import transaction
-from django.conf import settings
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 
 from accounts.models import User
-from subjects.models import ScheduleStudent
+from subjects.models import ScheduleStudent, SubjectSchedule
 from subjects.access import managed_schedules_for
 
-from .models import GradeItem, StudentGradeItemScore
+from .history import score_change, score_values
+from .models import GradeChange, GradeItem, GradeItemSourceType, StudentGradeItemScore
+from .score_validation import validate_grade_score, validate_score_reason
 from .services import recompute_student_categories_bulk
+
+
+class GradeScoreConflict(APIException):
+    status_code = 409
+    default_code = 'grade_score_conflict'
+
+
+def revision_matches(value, timestamp):
+    if value is None:
+        return timestamp is None
+    if not isinstance(value, str):
+        return False
+    try:
+        return parse_datetime(value) == timestamp
+    except ValueError:
+        return False
 
 
 @transaction.atomic
@@ -51,46 +67,48 @@ def apply_score_batch(user, changes):
         student_ids.add(student_id)
         normalized.append((index, operation, item_id, student_id, change))
 
-    item_queryset = GradeItem.objects.filter(id__in=item_ids)
-    if user.role == User.Role.TEACHER and settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
-        item_queryset = item_queryset.filter(schedule__in=managed_schedules_for(user))
+    item_queryset = GradeItem.objects.filter(id__in=item_ids, schedule__in=managed_schedules_for(user))
+    schedule_ids = list(SubjectSchedule.objects.filter(
+        pk__in=item_queryset.values('schedule_id'),
+    ).select_for_update().order_by('pk').values_list('pk', flat=True))
     items = {
         item.id: item
-        for item in item_queryset.select_related(
+        for item in item_queryset.filter(schedule_id__in=schedule_ids).select_for_update(of=('self',)).order_by('pk').select_related(
             'schedule', 'grade_category', 'grade_category__subject',
         )
     }
     students = {student.id: student for student in User.objects.filter(id__in=student_ids)}
     enrolled = set(ScheduleStudent.objects.filter(
-        schedule_id__in={item.schedule_id for item in items.values() if item.schedule_id},
-        student_id__in=student_ids,
+        schedule_id__in=schedule_ids, student_id__in=student_ids, is_active=True,
     ).values_list('schedule_id', 'student_id'))
     existing = {
         (score.grade_item_id, score.student_id): score
         for score in StudentGradeItemScore.objects.select_for_update().filter(
-            grade_item_id__in=item_ids,
+            grade_item_id__in=items,
             student_id__in=student_ids,
-        )
+        ).order_by('grade_item_id', 'student_id')
     }
 
     prepared = []
+    conflicts = {}
     for index, operation, item_id, student_id, change in normalized:
         item = items.get(item_id)
         student = students.get(student_id)
         row_errors = {}
         if not item:
             row_errors['grade_item'] = 'Unknown grade item.'
-        elif not item.schedule_id:
-            row_errors['grade_item'] = 'Assign this grade item to a class before recording scores.'
+        elif not item.schedule.is_active:
+            row_errors['grade_item'] = 'Archived classes cannot be edited.'
+        elif item.source_type != GradeItemSourceType.MANUAL:
+            row_errors['grade_item'] = 'Use the linked source or the override action to change this score.'
         elif (item.schedule_id, student_id) not in enrolled:
             row_errors['student'] = 'This student is not enrolled in the selected class.'
         if not student:
             row_errors['student'] = 'Unknown student.'
 
         score = existing.get((item_id, student_id))
-        if score and score.origin == StudentGradeItemScore.Origin.AUTOMATIC:
-            row_errors['detail'] = 'Use the override action to change an automatically synchronized score.'
-
+        if score and score.origin != StudentGradeItemScore.Origin.MANUAL:
+            row_errors['detail'] = 'Use the override actions to change this score.'
         status_value = str(change.get('status') or StudentGradeItemScore.Status.GRADED).upper()
         raw_score = None
         remarks = str(change.get('remarks') or '')
@@ -99,21 +117,40 @@ def apply_score_batch(user, changes):
                 row_errors['status'] = 'Use GRADED or EXCUSED.'
             if len(remarks) > 160:
                 row_errors['remarks'] = 'Ensure this field has no more than 160 characters.'
-            if status_value != StudentGradeItemScore.Status.EXCUSED:
+            if status_value == StudentGradeItemScore.Status.EXCUSED:
                 try:
-                    raw_score = Decimal(str(change.get('raw_score')))
-                except (InvalidOperation, TypeError, ValueError):
-                    row_errors['raw_score'] = 'A graded score requires a valid number.'
-                if item and raw_score is not None and (raw_score < 0 or raw_score > item.points_possible):
-                    row_errors['raw_score'] = 'Score must be between zero and points possible.'
+                    remarks = validate_score_reason(remarks)
+                except serializers.ValidationError as error:
+                    row_errors['remarks'] = error.detail
+            elif item and status_value == StudentGradeItemScore.Status.GRADED:
+                try:
+                    raw_score = validate_grade_score(change.get('raw_score'), item.points_possible)
+                except serializers.ValidationError as error:
+                    row_errors['raw_score'] = error.detail
 
         if row_errors:
             errors[str(index)] = row_errors
-        else:
-            prepared.append((operation, item, student, score, raw_score, status_value, remarks))
+            continue
+        if 'item_revision' in change and not revision_matches(change['item_revision'], item.updated_at):
+            conflicts[str(index)] = {'detail': 'The grade item changed. Review its current settings before saving.'}
+            continue
+        if 'score_revision' in change and not revision_matches(change['score_revision'], score.computed_at if score else None):
+            already_applied = (
+                (operation == 'delete' and score is None)
+                or (operation == 'upsert' and score and (score.raw_score, score.status, score.remarks) == (raw_score, status_value, remarks))
+            )
+            if not already_applied:
+                conflicts[str(index)] = {
+                    'detail': 'The saved score changed.',
+                    'current': str(score.raw_score) if score and score.raw_score is not None else 'Pending',
+                }
+                continue
+        prepared.append((operation, item, student, score, raw_score, status_value, remarks))
 
     if errors:
         raise serializers.ValidationError({'changes': errors})
+    if conflicts:
+        raise GradeScoreConflict({'changes': conflicts})
 
     now = timezone.now()
     creates = []
@@ -122,12 +159,15 @@ def apply_score_batch(user, changes):
     deleted_keys = []
     affected = set()
     changed_keys = []
+    history = []
     for operation, item, student, score, raw_score, status_value, remarks in prepared:
         affected.add((student.id, item.grade_category_id, item.schedule_id))
+        before = score_values(score)
         if operation == 'delete':
             if score:
                 delete_ids.append(score.id)
                 deleted_keys.append({'grade_item': item.id, 'student': student.id})
+                history.append(score_change(user, item, student.id, 'CLEAR', before, {}))
             continue
         changed_keys.append((item.id, student.id))
         if score:
@@ -137,14 +177,18 @@ def apply_score_batch(user, changes):
             score.computed_at = now
             updates.append(score)
         else:
-            creates.append(StudentGradeItemScore(
+            score = StudentGradeItemScore(
                 grade_item=item,
                 student=student,
                 raw_score=raw_score,
                 status=status_value,
                 remarks=remarks,
                 origin=StudentGradeItemScore.Origin.MANUAL,
-            ))
+            )
+            creates.append(score)
+        after = score_values(score)
+        if before != after:
+            history.append(score_change(user, item, student.id, 'MARK', before, after))
 
     if delete_ids:
         StudentGradeItemScore.objects.filter(id__in=delete_ids).delete()
@@ -154,6 +198,7 @@ def apply_score_batch(user, changes):
         StudentGradeItemScore.objects.bulk_update(
             updates, ('raw_score', 'status', 'remarks', 'computed_at'), batch_size=500,
         )
+    GradeChange.objects.bulk_create(history, batch_size=500)
 
     recompute_student_categories_bulk(affected)
     changed_key_set = set(changed_keys)

@@ -1982,6 +1982,25 @@ a.teacher-recent-item:focus-visible {
   gap: 12px;
 }
 
+.gradebook-action {
+  width: min(420px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.gradebook-action::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.gradebook-action form {
+  display: grid;
+  gap: 12px;
+}
+
 @media (min-width: 901px) and (max-width: 1280px) {
   .gradebook-controls {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2060,6 +2079,21 @@ a.teacher-recent-item:focus-visible {
 
 .gradebook-panel {
   min-width: 0;
+}
+
+.gradebook-panel .section-heading,
+.gradebook-workspace > .section-heading {
+  flex-wrap: wrap;
+}
+
+.gradebook-panel .section-heading > *,
+.gradebook-workspace > .section-heading > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gradebook-panel .section-heading .admin-actions {
+  flex-wrap: wrap;
 }
 
 .gradebook-item-form {

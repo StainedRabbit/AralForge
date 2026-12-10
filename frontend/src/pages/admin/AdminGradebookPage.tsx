@@ -1,19 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
-import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useBlocker, useSearchParams } from 'react-router-dom'
 import type { AuthedRequest, RouteData } from '../../app/types'
+import { ApiError } from '../../api'
 import { Icon } from '../../components/Icon'
 import { Page, PageHeader, SectionHeading } from '../../components/ui'
 import type {
   GradeItem,
   GradeItemSourceType,
   ApiPage,
+  TeacherGradebookPage,
   ModuleActivityAttempt,
   PaperActivityScoreBatchRequest,
   PaperActivityScoreBatchResult,
 } from '../../types'
 import { displayScore, numeric, toErrorMessage } from '../../utils/format'
+import { GradebookReleasePanel } from './GradebookReleasePanel'
+import { GradebookClassPicker } from './GradebookClassPicker'
+import { GradebookHistoryPanel } from './GradebookHistoryPanel'
+import { GradebookActionDialog, GradebookNavigationDialog, type GradebookAction } from './GradebookActionDialog'
+import { GradebookStudentDetails } from './GradebookStudentDetails'
 
 const periods = ['PRELIM', 'MIDTERM', 'PREFINAL', 'FINAL'] as const
 const sourceTypes: { label: string; value: GradeItemSourceType }[] = [
@@ -22,10 +29,20 @@ const sourceTypes: { label: string; value: GradeItemSourceType }[] = [
   { label: 'Attendance', value: 'ATTENDANCE' },
 ]
 
-type ScoreDraft = Record<string, { rawScore: string; remarks: string }>
+type ScoreCellDraft = {
+  rawScore: string
+  remarks: string
+  originalScore: string | null
+  scoreRevision: string | null
+  itemRevision: string
+}
+type ScoreDraft = Record<string, ScoreCellDraft>
+const scoreBatchLimit = 500
 type GradebookViewMode = 'ITEM' | 'MATRIX'
-type RosterFilter = 'ALL' | 'PENDING' | 'ONLINE' | 'PAPER' | 'EXCUSED' | 'OVERRIDDEN'
-type RosterStatus = Exclude<RosterFilter, 'ALL'>
+type RosterStatus = 'PENDING' | 'ONLINE' | 'REVIEW' | 'PAPER' | 'MANUAL' | 'ATTENDANCE' | 'EXCUSED' | 'OVERRIDDEN'
+type RosterFilter = RosterStatus | 'ALL' | 'COMPLETE'
+const itemStatuses: RosterStatus[] = ['PENDING', 'REVIEW', 'ONLINE', 'PAPER', 'MANUAL', 'ATTENDANCE', 'EXCUSED', 'OVERRIDDEN']
+const rosterFilters: RosterFilter[] = ['ALL', ...itemStatuses, 'COMPLETE']
 export type GradebookPaginationState = {
   count: number
   totalCount: number
@@ -34,7 +51,12 @@ export type GradebookPaginationState = {
   isFetchingNextPage: boolean
   isFetchNextPageError: boolean
   isRefreshing: boolean
+  isChangingRoster: boolean
+  refreshError?: string
   statusCounts?: Record<RosterStatus, number>
+  rowStatuses: Record<number, string>
+  setup?: TeacherGradebookPage['setup']
+  period?: TeacherGradebookPage['period']
   loadMore: () => Promise<void>
   retry: () => Promise<void>
 }
@@ -58,22 +80,25 @@ export function AdminGradebookPage({
   refresh: () => Promise<void>
 }) {
   const [searchParams, setSearchParams] = useSearchParams()
-  const [scheduleId, setScheduleId] = useState(() => searchParams.get('schedule') ?? data.schedules[0]?.id.toString() ?? '')
-  const [focusedStudentId, setFocusedStudentId] = useState(() => searchParams.get('student') ?? '')
+  const scheduleId = searchParams.get('schedule') ?? data.schedules[0]?.id.toString() ?? ''
+  const focusedStudentId = searchParams.get('student') ?? ''
+  function updateSelection(values: Record<string, string | null>, replace = false) {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current)
+      Object.entries(values).forEach(([key, value]) => setUrlValue(next, key, value))
+      return next
+    }, { replace })
+  }
   const selectedSchedule = data.schedules.find((schedule) => schedule.id === Number(scheduleId)) ?? null
-  const [period, setPeriod] = useState<(typeof periods)[number]>(() => {
-    const requested = searchParams.get('period')
-    return periods.includes(requested as (typeof periods)[number])
-      ? requested as (typeof periods)[number]
-      : 'PRELIM'
-  })
+  const requestedPeriod = searchParams.get('period')?.toUpperCase() as typeof periods[number] | undefined
+  const period = requestedPeriod && periods.includes(requestedPeriod) ? requestedPeriod : pagination?.period ?? 'PRELIM'
   const categories = data.gradeCategories.filter(
     (category) =>
       selectedSchedule &&
       category.subject === selectedSchedule.subject &&
       category.grading_period === period,
   )
-  const [categoryId, setCategoryId] = useState(() => searchParams.get('category') ?? '')
+  const categoryId = searchParams.get('category') ?? ''
   const selectedCategory =
     categories.find((category) => category.id === Number(categoryId)) ?? categories[0] ?? null
   const items = data.gradeItems
@@ -83,7 +108,7 @@ export function AdminGradebookPage({
       item.schedule === selectedSchedule?.id,
     )
     .sort((left, right) => left.order - right.order || left.id - right.id)
-  const [itemId, setItemId] = useState(() => searchParams.get('item') ?? '')
+  const itemId = searchParams.get('item') ?? ''
   const selectedItem = items.find((item) => item.id === Number(itemId)) ?? items[0] ?? null
   const roster = data.enrollments.filter(
     (enrollment) => selectedSchedule && enrollment.schedule === selectedSchedule.id && enrollment.is_active,
@@ -91,16 +116,18 @@ export function AdminGradebookPage({
   const focusedStudent = focusedStudentId
     ? roster.find((enrollment) => enrollment.student === Number(focusedStudentId)) ?? null
     : null
-  const [studentQuery, setStudentQuery] = useState(() => searchParams.get('q') ?? '')
-  const [rosterFilter, setRosterFilter] = useState<RosterFilter>(() => {
-    const requested = searchParams.get('filter')?.toUpperCase()
-    return ['ALL', 'PENDING', 'ONLINE', 'PAPER', 'EXCUSED', 'OVERRIDDEN'].includes(requested ?? '')
-      ? requested as RosterFilter
-      : 'ALL'
-  })
-  const [viewMode, setViewMode] = useState<GradebookViewMode>('ITEM')
+  const studentQuery = searchParams.get('q') ?? ''
+  const setStudentQuery = (value: string) => updateSelection({ q: value }, true)
+  const requestedFilter = searchParams.get('filter')?.toUpperCase() as RosterFilter
+  const rosterFilter = rosterFilters.includes(requestedFilter) ? requestedFilter : 'ALL'
+  const setRosterFilter = (filter: RosterFilter) => updateSelection({ filter: filter === 'ALL' ? null : filter })
+  const viewMode: GradebookViewMode = searchParams.get('view') === 'matrix' ? 'MATRIX' : 'ITEM'
+  const setViewMode = (mode: GradebookViewMode) => updateSelection({ view: mode === 'MATRIX' ? 'matrix' : null, filter: null })
   const [message, setMessage] = useState('')
-  const [saving, setSaving] = useState(false)
+  const [scoreAction, setScoreAction] = useState<GradebookAction | null>(null)
+  const [saveInProgress, setSaving] = useState(false)
+  const readOnly = selectedSchedule?.is_active === false
+  const saving = saveInProgress || readOnly
   const [editingItemId, setEditingItemId] = useState<number | null>(null)
   const [editItemDraft, setEditItemDraft] = useState({
     order: '0',
@@ -117,24 +144,13 @@ export function AdminGradebookPage({
   const [sourceQuery, setSourceQuery] = useState('')
   const debouncedSourceQuery = useDebouncedValue(sourceQuery, 300)
   const [scoreDraft, setScoreDraft] = useState<ScoreDraft>({})
+  const [scoreIssues, setScoreIssues] = useState<Record<string, string>>({})
+  const [conflicts, setConflicts] = useState(false)
+  const restoreCellFocus = useRef<string | null>(null)
   const [paperScoreTarget, setPaperScoreTarget] = useState<PaperScoreTarget | null>(null)
   const [paperScoreMode, setPaperScoreMode] = useState(false)
   const [paperScoreDrafts, setPaperScoreDrafts] = useState<Record<string, string>>({})
   const [confirmPaperScoreDiscard, setConfirmPaperScoreDiscard] = useState(false)
-
-  useEffect(() => {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      setUrlValue(next, 'schedule', selectedSchedule?.id)
-      setUrlValue(next, 'period', period)
-      setUrlValue(next, 'category', selectedCategory?.id)
-      setUrlValue(next, 'item', selectedItem?.id)
-      setUrlValue(next, 'student', focusedStudent?.student)
-      setUrlValue(next, 'filter', rosterFilter === 'ALL' ? null : rosterFilter)
-      setUrlValue(next, 'q', studentQuery.trim() || null)
-      return next
-    }, { replace: true })
-  }, [focusedStudent?.student, period, rosterFilter, selectedCategory?.id, selectedItem?.id, selectedSchedule?.id, setSearchParams, studentQuery])
 
   const sourceOptionQuery = useQuery({
     enabled: Boolean(selectedSchedule && itemDraft.sourceType !== 'MANUAL'),
@@ -154,14 +170,18 @@ export function AdminGradebookPage({
     ...option,
     value: String(option.value),
   }))
-  const visibleRoster = filterScoreRoster({
-    data,
-    filter: rosterFilter,
-    item: selectedItem,
-    query: studentQuery,
-    roster,
-    studentId: focusedStudent?.student ?? null,
-  })
+  const visibleRoster = pagination?.isChangingRoster ? [] : roster
+  useEffect(() => {
+    if (!restoreCellFocus.current || pagination?.isChangingRoster) return
+    const cell = document.querySelector<HTMLInputElement>(`input[data-score-cell="${restoreCellFocus.current}"]`)
+    if (cell) {
+      cell.focus()
+      restoreCellFocus.current = null
+    }
+  }, [data.enrollments, itemId, pagination?.isChangingRoster])
+  const scoresByCell = useMemo(() => new Map(
+    data.gradeItemScores.map((score) => [scoreDraftKey(score.grade_item, score.student), score]),
+  ), [data.gradeItemScores])
   const statusCounts = pagination?.statusCounts ?? getRosterStatusCounts(data, selectedItem, roster)
   const selectedActivity = data.activities.find(
     (activity) => activity.id === selectedItem?.module_activity,
@@ -172,8 +192,22 @@ export function AdminGradebookPage({
   const hasPaperScoreDrafts = selectedItem
     ? Object.keys(paperScoreDrafts).some((key) => key.startsWith(`paper:${selectedItem.id}:`))
     : false
-  const scoreDraftCount = Object.keys(scoreDraft).length
-  const hasUnsavedScores = scoreDraftCount > 0 || hasPaperScoreDrafts
+  const scoreDraftKeys = Object.keys(scoreDraft)
+  const scoreDraftCount = scoreDraftKeys.length
+  const itemDraftCount = scoreDraftKeys.filter((key) => key.startsWith(`${selectedItem?.id}:`)).length
+  const visibleStudentIds = new Set(visibleRoster.map((row) => row.student))
+  const hiddenDraftCount = scoreDraftKeys.filter((key) => {
+    const [item, student] = key.split(':').map(Number)
+    return !visibleStudentIds.has(student) || (viewMode === 'ITEM' && item !== selectedItem?.id)
+  }).length
+  const hasUnsavedScores = scoreDraftCount > 0 || Object.values(paperScoreDrafts).some((value) => value.trim())
+  const navigation = useBlocker(({ currentLocation, nextLocation }) => {
+    if (!hasUnsavedScores) return false
+    if (currentLocation.pathname !== nextLocation.pathname) return true
+    const current = new URLSearchParams(currentLocation.search)
+    const next = new URLSearchParams(nextLocation.search)
+    return ['schedule', 'period', 'category'].some((key) => current.get(key) !== next.get(key))
+  })
 
   useEffect(() => {
     if (!hasUnsavedScores) return
@@ -182,16 +216,12 @@ export function AdminGradebookPage({
     return () => window.removeEventListener('beforeunload', warnAboutUnsavedScores)
   }, [hasUnsavedScores])
 
-  function changeScoreContext(change: () => void) {
-    if (hasUnsavedScores && !window.confirm('Discard unsaved score changes and continue?')) return
+  function discardScores() {
     setScoreDraft({})
-    if (selectedItem) {
-      setPaperScoreDrafts((current) => Object.fromEntries(
-        Object.entries(current).filter(([key]) => !key.startsWith(`paper:${selectedItem.id}:`)),
-      ))
-    }
+    setScoreIssues({})
+    setConflicts(false)
+    setPaperScoreDrafts({})
     setPaperScoreMode(false)
-    change()
   }
 
   function togglePaperScoreMode() {
@@ -241,7 +271,7 @@ export function AdminGradebookPage({
         method: 'POST',
       })
 
-      setItemId(String(item.id))
+      updateSelection({ item: String(item.id) })
       setItemDraft({
         order: String(Number(itemDraft.order || 0) + 1),
         points: '100.00',
@@ -258,28 +288,72 @@ export function AdminGradebookPage({
     }
   }
 
+  function editScore(key: string, draft: ScoreCellDraft) {
+    if (!(key in scoreDraft) && scoreDraftCount >= scoreBatchLimit) {
+      setMessage('Save the current 500 changes before editing more scores.')
+      return
+    }
+    setScoreDraft((current) => ({ ...current, [key]: draft }))
+  }
+
+  function applyMatrixPaste(drafts: ScoreDraft) {
+    if (new Set([...scoreDraftKeys, ...Object.keys(drafts)]).size > scoreBatchLimit) {
+      setMessage('Applying this paste would exceed 500 pending changes. Save existing changes first.')
+      return false
+    }
+    setScoreDraft((current) => ({ ...current, ...drafts }))
+    return true
+  }
+
+  function editPaperScore(key: string, value: string) {
+    const itemPrefix = key.split(':')[1]
+    const existingKeys = Object.keys(paperScoreDrafts)
+    if (!(key in paperScoreDrafts) && existingKeys.filter((entry) => entry.startsWith(`paper:${itemPrefix}:`)).length >= scoreBatchLimit) {
+      setMessage('Save existing paper scores for this item before entering more.')
+      return
+    }
+    setPaperScoreDrafts((current) => ({ ...current, [key]: value }))
+  }
+
+  async function exportGrades() {
+    if (!selectedSchedule) return
+    try {
+      const params = new URLSearchParams()
+      if (!readOnly) params.set('status', 'active')
+      if (studentQuery.trim()) params.set('search', studentQuery.trim())
+      if (focusedStudentId) params.set('student', focusedStudentId)
+      const file = await api<Blob>(`/subjects/subject-schedules/${selectedSchedule.id}/detailed-grades-csv/?${params}`)
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${selectedSchedule.subject_code}-${selectedSchedule.section || 'class'}-detailed-grades.csv`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setMessage(toErrorMessage(error))
+    }
+  }
+
   async function saveScores() {
     if (!selectedItem) {
       return
     }
 
-    await saveScoreCells([selectedItem], roster)
+    await saveScoreCells([selectedItem])
   }
 
-  async function savePaperScoreBatch() {
-    if (!selectedItem || !supportsPaperScores) return
-    const rows = roster.flatMap((enrollment) => {
-      const value = paperScoreDrafts[paperScoreDraftKey(selectedItem.id, enrollment.student)]
-      return value !== undefined && value.trim() !== ''
-        ? [{ student: enrollment.student, score: value }]
-        : []
-    })
+  async function savePaperScoreBatch(item = selectedItem, refreshAfter = true) {
+    if (!item) return false
+    const prefix = `paper:${item.id}:`
+    const rows = Object.entries(paperScoreDrafts).flatMap(([key, score]) =>
+      key.startsWith(prefix) && score.trim() ? [{ student: Number(key.slice(prefix.length)), score }] : [],
+    )
     if (!rows.length) {
       setMessage('Enter at least one paper score before saving.')
-      return
+      return false
     }
     const payload: PaperActivityScoreBatchRequest = {
-      grade_item: selectedItem.id,
+      grade_item: item.id,
       scores: rows,
     }
     setSaving(true)
@@ -291,64 +365,56 @@ export function AdminGradebookPage({
       )
       setPaperScoreDrafts((current) => {
         const next = { ...current }
-        rows.forEach((row) => delete next[paperScoreDraftKey(selectedItem.id, row.student)])
+        rows.forEach((row) => delete next[paperScoreDraftKey(item.id, row.student)])
         return next
       })
       setMessage(
         `Paper scores saved: ${result.created_count} new, ${result.updated_count} corrected.`,
       )
-      await refresh()
+      if (refreshAfter) void refresh()
+      return true
     } catch (error) {
       setMessage(`No paper scores were changed. ${toErrorMessage(error)}`)
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  async function excuseScore(item: GradeItem, student: number) {
-    const reason = window.prompt('Reason for excusing this required item:')?.trim()
-    if (!reason) return
-    setSaving(true)
-    try {
-      await api('/grades/item-scores/excuse/', {
-        body: JSON.stringify({ grade_item: item.id, student, reason }), method: 'POST',
-      })
-      setMessage('Student excused from this item.')
-      await refresh()
-    } catch (error) {
-      setMessage(toErrorMessage(error))
-    } finally {
-      setSaving(false)
-    }
+  function excuseScore(item: GradeItem, student: number) {
+    setScoreAction({
+      title: 'Excuse this item', description: 'The score will be excluded from earned and possible points.',
+      button: 'Excuse item', reasonLimit: 160,
+      execute: (_, reason) => submitScoreAction('/grades/item-scores/excuse/', 'Student excused from this item.', { grade_item: item.id, student, reason }),
+    })
   }
 
-  async function overrideScore(scoreId: number, maximum: string) {
-    const rawScore = window.prompt(`Override score (0-${numeric(maximum)}):`)
-    if (rawScore === null) return
-    const reason = window.prompt('Reason for overriding the synchronized score:')?.trim()
-    if (!reason) return
-    setSaving(true)
-    try {
-      await api(`/grades/item-scores/${scoreId}/override/`, {
-        body: JSON.stringify({ raw_score: rawScore, reason }), method: 'POST',
-      })
-      setMessage('Automatic score overridden.')
-      await refresh()
-    } catch (error) {
-      setMessage(toErrorMessage(error))
-    } finally {
-      setSaving(false)
-    }
+  function overrideScore(scoreId: number, maximum: string) {
+    setScoreAction({
+      title: 'Override linked score', description: 'This manual value will remain in effect until you clear the override.',
+      button: 'Save override', maximum, reasonLimit: 240,
+      execute: (rawScore, reason) => submitScoreAction(`/grades/item-scores/${scoreId}/override/`, 'Automatic score overridden.', { raw_score: rawScore, reason }),
+    })
   }
 
-  async function clearOverride(scoreId: number) {
+  function clearOverride(scoreId: number) {
+    setScoreAction({
+      title: 'Clear score override', description: 'The gradebook will restore a score from linked work if one exists. The item will otherwise return to pending.',
+      button: 'Clear override',
+      execute: () => submitScoreAction(`/grades/item-scores/${scoreId}/clear-override/`, 'Override cleared and the source checked.'),
+    })
+  }
+
+  async function submitScoreAction(path: string, success: string, changes?: Record<string, string | number>) {
     setSaving(true)
     try {
-      await api(`/grades/item-scores/${scoreId}/clear-override/`, { method: 'POST' })
-      setMessage('Override cleared and source score resynchronized.')
-      await refresh()
+      await api(path, { method: 'POST', body: changes ? JSON.stringify(changes) : undefined })
+      setMessage(success)
+      void refresh()
+      return true
     } catch (error) {
       setMessage(toErrorMessage(error))
+      return false
     } finally {
       setSaving(false)
     }
@@ -368,92 +434,102 @@ export function AdminGradebookPage({
   }
 
   async function saveMatrixScores() {
-    await saveScoreCells(items, roster)
+    await saveScoreCells(items)
   }
 
-  async function saveScoreCells(
-    scoreItems: GradeItem[],
-    rows: typeof visibleRoster,
-  ) {
-    if (!scoreItems.length || !rows.length) {
-      return
-    }
-
+  async function saveScoreCells(scoreItems: GradeItem[]) {
     const itemIds = new Set(scoreItems.map((item) => item.id))
-    const studentIds = new Set(rows.map((row) => row.student))
-    const dirtyKeys = Object.keys(scoreDraft).filter((key) => {
-      const [item, student] = key.split(':').map(Number)
-      return itemIds.has(item) && studentIds.has(student)
-    })
-    if (!dirtyKeys.length) {
-      setMessage('No score changes to save.')
-      return
-    }
+    const drafts = Object.entries(scoreDraft).filter(([key]) => itemIds.has(Number(key.split(':')[0])))
+    if (!drafts.length) return true
 
+    const changes = drafts.flatMap(([key, draft]) => {
+      const [item, student] = key.split(':').map(Number)
+      const revisions = { grade_item: item, student, score_revision: draft.scoreRevision, item_revision: draft.itemRevision }
+      if (draft.rawScore.trim() === '') {
+        return draft.originalScore !== null ? [{ ...revisions, operation: 'delete' }] : []
+      }
+      return [{ ...revisions, operation: 'upsert', raw_score: draft.rawScore, remarks: draft.remarks }]
+    })
     setSaving(true)
     setMessage('')
-
+    setScoreIssues({})
+    setConflicts(false)
     try {
-      const changes = dirtyKeys.flatMap((key) => {
-        const [dirtyItemId, dirtyStudentId] = key.split(':').map(Number)
-        const item = scoreItems.find((candidate) => candidate.id === dirtyItemId)
-        const enrollment = rows.find((candidate) => candidate.student === dirtyStudentId)
-        if (!item || !enrollment) return []
-        const existing = findItemScore(data, item.id, enrollment.student)
-        const draft = scoreDraft[key] ?? {
-          rawScore: existing?.raw_score ?? '',
-          remarks: existing?.remarks ?? '',
-        }
-        if (draft.rawScore.trim() === '') {
-          return existing ? [{
-            grade_item: item.id,
-            operation: 'delete',
-            student: enrollment.student,
-          }] : []
-        }
-        return [{
-          grade_item: item.id,
-          operation: 'upsert',
-          raw_score: draft.rawScore,
-          remarks: draft.remarks,
-          student: enrollment.student,
-        }]
-      })
-
-      if (changes.length) {
-        await api('/grades/item-scores/batch/', {
-          body: JSON.stringify({ changes }),
-          method: 'POST',
+      const result = changes.length
+        ? await api<{ updated_count: number; deleted_count: number }>('/grades/item-scores/batch/', {
+          body: JSON.stringify({ changes }), method: 'POST',
         })
-      }
-
-      setScoreDraft((current) => Object.fromEntries(
-        Object.entries(current).filter(([key]) => !dirtyKeys.includes(key)),
-      ))
-      setMessage(`${dirtyKeys.length} score change${dirtyKeys.length === 1 ? '' : 's'} saved.`)
-      await refresh()
-    } catch (caughtError) {
-      setMessage(toErrorMessage(caughtError))
+        : { updated_count: 0, deleted_count: 0 }
+      const savedCount = result.updated_count + result.deleted_count
+      setScoreDraft((current) => {
+        const next = { ...current }
+        for (const [key, draft] of drafts) {
+          if (next[key] === draft) delete next[key]
+        }
+        return next
+      })
+      setMessage(savedCount ? `${savedCount} score change${savedCount === 1 ? '' : 's'} saved.` : 'No scores changed.')
+      void refresh()
+      return true
+    } catch (error) {
+      const errors = getScoreIssues(error, changes)
+      setScoreIssues(errors)
+      setConflicts(error instanceof ApiError && error.status === 409)
+      setMessage(Object.keys(errors).length ? 'Review the indicated scores. This batch is still pending.' : toErrorMessage(error))
+      return false
     } finally {
       setSaving(false)
     }
   }
 
-  async function deleteItem(item: GradeItem) {
-    if (!window.confirm('Delete this grade item and its scores?')) {
+  function reviewScore(key: string) {
+    const cell = document.querySelector<HTMLInputElement>(`input[data-score-cell="${key}"]`)
+    if (cell) {
+      cell.focus()
       return
     }
+    restoreCellFocus.current = key
+    const [item, student] = key.split(':')
+    updateSelection({ item, student, q: null, filter: null, view: null })
+  }
 
+  async function saveBeforeLeaving() {
+    if (!await saveScoreCells(items)) return
+    const paperItems = new Set(Object.entries(paperScoreDrafts)
+      .filter(([, value]) => value.trim()).map(([key]) => Number(key.split(':')[1])))
+    for (const item of items) {
+      if (paperItems.has(item.id) && !await savePaperScoreBatch(item, false)) return
+    }
+    discardScores()
+    if (navigation.state === 'blocked') navigation.proceed()
+  }
+
+  function deleteItem(item: GradeItem) {
+    if (scoreDraftKeys.some((key) => key.startsWith(`${item.id}:`)) || Object.keys(paperScoreDrafts).some((key) => key.startsWith(`paper:${item.id}:`))) {
+      setMessage('Save or discard the pending edits for this item before deleting it.')
+      return
+    }
+    const count = item.saved_score_count ?? 0
+    setScoreAction({
+      title: 'Delete grade item',
+      description: `${item.title} has ${count} saved ${count === 1 ? 'score' : 'scores'}. Deleting the item removes those scores and recalculates affected grades.`,
+      button: 'Delete item', execute: () => removeItem(item),
+    })
+  }
+
+  async function removeItem(item: GradeItem) {
     setSaving(true)
     setMessage('')
 
     try {
       await api(`/grades/items/${item.id}/`, { method: 'DELETE' })
-      setItemId('')
+      updateSelection({ item: null })
       setMessage('Grade item deleted.')
       await refresh()
+      return true
     } catch (caughtError) {
       setMessage(toErrorMessage(caughtError))
+      return false
     } finally {
       setSaving(false)
     }
@@ -518,23 +594,40 @@ export function AdminGradebookPage({
         title="Gradebook"
         description="Create grade items, link source work, and record item scores for a class roster."
       />
+      {navigation.state === 'blocked' ? <GradebookNavigationDialog
+        stay={() => navigation.reset()}
+        discard={() => { discardScores(); navigation.proceed() }}
+        save={() => void saveBeforeLeaving()}
+        saving={saving} canSave={Boolean(items.length)} message={message}
+      /> : null}
 
+      <GradebookClassPicker api={api} select={(schedule) => updateSelection({ schedule: String(schedule.id), category: null, item: null, filter: null, student: null, q: null })} />
+      {selectedSchedule ? <GradebookReleasePanel api={api} key={selectedSchedule.id} schedule={selectedSchedule} /> : null}
+      {readOnly ? <p className="admin-message" role="status">This class is archived. You can view and export its recorded grades.</p> : null}
       <section className="gradebook-workspace section-block">
         <SectionHeading
           subtitle={selectedSchedule ? `${selectedSchedule.subject_code} ${selectedSchedule.section || ''}` : 'Select a class'}
           title="Score Entry"
+          action={selectedSchedule ? <button className="button button--secondary button--compact" type="button" onClick={() => void exportGrades()}>Download working grades CSV</button> : null}
         />
 
+        {pagination?.refreshError ? <div className="admin-message" role="alert">
+          {pagination.refreshError}{' '}
+          <button onClick={() => void pagination.retry()} type="button">Retry loading grades</button>
+        </div> : null}
+        {pagination?.isChangingRoster ? <p className="admin-message" role="status">Updating the roster…</p> : null}
+        {pagination?.setup && selectedSchedule && !pagination.isChangingRoster && (
+          numeric(pagination.setup.category_weight) !== 100 || pagination.setup.categories_without_required_items.length > 0
+        ) ? <div className="admin-message">
+          <strong>{periodLabel(period)} setup needs attention</strong>
+          {numeric(pagination.setup.category_weight) !== 100 ? <p>Category weights total {pagination.setup.category_weight}%. <Link to="/admin/grades?view=setup&dataset=categories">Open grading setup</Link></p> : null}
+          {pagination.setup.categories_without_required_items.length ? <p>Required items still needed in {pagination.setup.categories_without_required_items.map((category) => <button key={category.id} type="button" onClick={() => updateSelection({ category: String(category.id), item: null })}>{category.name}</button>)}</p> : null}
+        </div> : null}
         <div className="gradebook-controls">
           <label className="admin-field">
             <span>Class</span>
             <select
-              onChange={(event) => {
-                changeScoreContext(() => {
-                  setFocusedStudentId('')
-                  setScheduleId(event.target.value)
-                })
-              }}
+              onChange={(event) => updateSelection({ schedule: event.target.value, student: null, category: null, item: null, filter: null, q: null })}
               value={selectedSchedule?.id ?? ''}
             >
               {data.schedules.map((schedule) => (
@@ -546,7 +639,7 @@ export function AdminGradebookPage({
           </label>
           <label className="admin-field">
             <span>Period</span>
-            <select onChange={(event) => changeScoreContext(() => setPeriod(event.target.value as typeof period))} value={period}>
+            <select onChange={(event) => updateSelection({ period: event.target.value, category: null, item: null })} value={period}>
               {periods.map((item) => (
                 <option key={item} value={item}>{periodLabel(item)}</option>
               ))}
@@ -554,7 +647,7 @@ export function AdminGradebookPage({
           </label>
           <label className="admin-field">
             <span>Category</span>
-            <select onChange={(event) => changeScoreContext(() => setCategoryId(event.target.value))} value={selectedCategory?.id ?? ''}>
+            <select onChange={(event) => updateSelection({ category: event.target.value, item: null })} value={selectedCategory?.id ?? ''}>
               {categories.map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name} ({numeric(category.weight).toFixed(2)}%)
@@ -565,7 +658,7 @@ export function AdminGradebookPage({
           <label className="admin-field">
             <span>Student</span>
             <select
-              onChange={(event) => changeScoreContext(() => setFocusedStudentId(event.target.value))}
+              onChange={(event) => updateSelection({ student: event.target.value })}
               value={focusedStudent?.student ?? ''}
             >
               <option value="">Full roster</option>
@@ -586,7 +679,7 @@ export function AdminGradebookPage({
             </div>
             <button
               className="button button--secondary button--compact"
-              onClick={() => changeScoreContext(() => setFocusedStudentId(''))}
+              onClick={() => updateSelection({ student: null })}
               type="button"
             >
               <Icon name="users" />
@@ -595,8 +688,12 @@ export function AdminGradebookPage({
           </div>
         ) : null}
 
+        {focusedStudent && selectedSchedule ? <GradebookStudentDetails api={api} schedule={selectedSchedule.id} student={focusedStudent.student} /> : null}
         {!selectedSchedule ? <p className="admin-empty-line">No classes are available yet.</p> : null}
-        {selectedSchedule && !categories.length ? (
+        {itemId && selectedSchedule && !pagination?.isChangingRoster && !pagination?.refreshError && selectedItem?.id !== Number(itemId) ? (
+          <p className="admin-message" role="status">The linked item is unavailable in this class and period. Select an item to continue.</p>
+        ) : null}
+        {selectedSchedule && !categories.length && !pagination?.isChangingRoster && !pagination?.refreshError ? (
           <p className="admin-empty-line">No grade categories are configured for this class and period yet.</p>
         ) : null}
 
@@ -698,7 +795,7 @@ export function AdminGradebookPage({
                   >
                     <button
                       className="gradebook-item__select"
-                      onClick={() => changeScoreContext(() => setItemId(String(item.id)))}
+                      onClick={() => updateSelection({ item: String(item.id) })}
                       type="button"
                     >
                       <span>
@@ -830,14 +927,29 @@ export function AdminGradebookPage({
               {scoreDraftCount ? (
                 <div className="gradebook-unsaved-banner" role="status">
                   <Icon name="warning" />
-                  <span><strong>{scoreDraftCount} unsaved score edit{scoreDraftCount === 1 ? '' : 's'}</strong>Save before switching class, period, category, or item.</span>
+                  <span><strong>{scoreDraftCount} unsaved score edit{scoreDraftCount === 1 ? '' : 's'}</strong>{hiddenDraftCount ? `${hiddenDraftCount} outside the current view. ` : ''}Save before switching class, period, or category.</span>
+                  <button className="button button--secondary button--compact" disabled={saving} type="button" onClick={() => setScoreAction({
+                    title: 'Discard pending score edits', description: 'Scores already saved will stay in the gradebook.', button: 'Discard edits',
+                    execute: async () => { setScoreDraft({}); setScoreIssues({}); return true },
+                  })}>Discard score edits</button>
                 </div>
               ) : null}
+              {Object.keys(scoreIssues).length ? <div className="admin-message" role="alert">
+                <ul>{Object.entries(scoreIssues).map(([key, error]) => <li key={key}>
+                  {error}{' '}<button type="button" onClick={() => reviewScore(key)}>Review score</button>
+                </li>)}</ul>
+                {conflicts ? <button type="button" onClick={() => {
+                  setScoreDraft((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !(key in scoreIssues))))
+                  setScoreIssues({})
+                  setConflicts(false)
+                  void refresh()
+                }}>Use saved values for conflicting scores</button> : null}
+              </div> : null}
 
               {viewMode === 'ITEM' && selectedItem ? (
                 <>
                   <div className="gradebook-status-summary" aria-label="Submission summary">
-                    {(['PENDING', 'ONLINE', 'PAPER', 'EXCUSED', 'OVERRIDDEN'] as Array<Exclude<RosterFilter, 'ALL'>>).map((status) => (
+                    {itemStatuses.filter((status) => statusCounts[status] > 0 || rosterFilter === status).map((status) => (
                       <button
                         className={rosterFilter === status ? 'gradebook-status-card active' : 'gradebook-status-card'}
                         key={status}
@@ -861,7 +973,7 @@ export function AdminGradebookPage({
                       />
                     </label>
                     <div className="gradebook-filter-chips" aria-label="Filter roster by submission status">
-                      {(['ALL', 'PENDING', 'ONLINE', 'PAPER', 'EXCUSED', 'OVERRIDDEN'] as RosterFilter[]).map((filter) => (
+                      {(['ALL', ...itemStatuses] as const).filter((filter) => filter === 'ALL' || filter === 'PENDING' || statusCounts[filter] > 0 || rosterFilter === filter).map((filter) => (
                         <button
                           aria-pressed={rosterFilter === filter}
                           className={rosterFilter === filter ? 'active' : ''}
@@ -905,16 +1017,9 @@ export function AdminGradebookPage({
                       </thead>
                       <tbody>
                         {visibleRoster.map((enrollment) => {
-                          const score = data.gradeItemScores.find(
-                            (candidate) =>
-                              candidate.grade_item === selectedItem.id &&
-                              candidate.student === enrollment.student,
-                          )
                           const key = scoreDraftKey(selectedItem.id, enrollment.student)
-                          const draft = scoreDraft[key] ?? {
-                            rawScore: score?.raw_score ?? '',
-                            remarks: score?.remarks ?? '',
-                          }
+                          const score = scoresByCell.get(key)
+                          const draft = scoreDraft[key] ?? scoreCellDraft(selectedItem, score)
                           const linkedActivity = data.activities.find(
                             (activity) => activity.id === selectedItem.module_activity,
                           )
@@ -943,7 +1048,8 @@ export function AdminGradebookPage({
                           const recordedBy = paperAttempt?.recorded_by
                             ? data.users.find((user) => user.id === paperAttempt.recorded_by)
                             : null
-                          const submissionStatus = getRosterStatus(
+                          const serverStatus = pagination?.rowStatuses[enrollment.student] as RosterStatus | undefined
+                          const submissionStatus = serverStatus ?? getRosterStatus(
                             data,
                             selectedItem,
                             enrollment.student,
@@ -978,10 +1084,7 @@ export function AdminGradebookPage({
                                       disabled={!paperScoreEligible || saving}
                                       max={numeric(selectedItem.points_possible)}
                                       min="0"
-                                      onChange={(event) => setPaperScoreDrafts((current) => ({
-                                        ...current,
-                                        [paperKey]: event.target.value,
-                                      }))}
+                                      onChange={(event) => editPaperScore(paperKey, event.target.value)}
                                       placeholder={paperScoreEligible ? 'Score' : 'Unavailable'}
                                       step="0.01"
                                       type="number"
@@ -996,16 +1099,12 @@ export function AdminGradebookPage({
                                   className="gradebook-score-input"
                                   max={numeric(selectedItem.points_possible)}
                                   min="0"
-                                  disabled={selectedItem.source_type !== 'MANUAL' || score?.status === 'EXCUSED'}
-                                  onChange={(event) =>
-                                    setScoreDraft((current) => ({
-                                      ...current,
-                                      [key]: {
-                                        ...draft,
-                                        rawScore: event.target.value,
-                                      },
-                                    }))
-                                  }
+                                  disabled={saving || selectedItem.source_type !== 'MANUAL' || score?.status === 'EXCUSED' || score?.origin === 'OVERRIDE'}
+                                  aria-label={`Score for ${enrollment.student_name}`}
+                                  aria-invalid={Boolean(scoreIssues[key])}
+                                  data-score-cell={key}
+                                  onChange={(event) => editScore(key, { ...draft, rawScore: event.target.value })}
+                                  step="0.01"
                                   placeholder="-"
                                   type="number"
                                   value={draft.rawScore}
@@ -1015,16 +1114,10 @@ export function AdminGradebookPage({
                               <td data-label="Remarks">
                                 <input
                                   className="gradebook-remarks-input"
-                                  disabled={selectedItem.source_type !== 'MANUAL'}
-                                  onChange={(event) =>
-                                    setScoreDraft((current) => ({
-                                      ...current,
-                                      [key]: {
-                                        ...draft,
-                                        remarks: event.target.value,
-                                      },
-                                    }))
-                                  }
+                                  disabled={saving || selectedItem.source_type !== 'MANUAL' || score?.status === 'EXCUSED' || score?.origin === 'OVERRIDE'}
+                                  aria-label={`Remarks for ${enrollment.student_name}`}
+                                  maxLength={160}
+                                  onChange={(event) => editScore(key, { ...draft, remarks: event.target.value })}
                                   value={draft.remarks}
                                 />
                               </td>
@@ -1074,9 +1167,9 @@ export function AdminGradebookPage({
                             </tr>
                           )
                         })}
-                        {!roster.length ? (
+                        {!roster.length && !pagination?.isChangingRoster ? (
                           <tr>
-                            <td colSpan={paperScoreMode ? 7 : 6}>No active students in this class.</td>
+                            <td colSpan={paperScoreMode ? 7 : 6}>{pagination?.totalCount ? 'No students match the current score filters.' : 'No active students in this class.'}</td>
                           </tr>
                         ) : null}
                         {roster.length && !visibleRoster.length ? (
@@ -1101,12 +1194,12 @@ export function AdminGradebookPage({
                   ) : selectedItem.source_type === 'MANUAL' ? (
                     <button
                       className="button button--primary gradebook-save-button"
-                      disabled={saving || !visibleRoster.length}
+                      disabled={saving || !itemDraftCount}
                       onClick={() => void saveScores()}
                       type="button"
                     >
                       <Icon name="save" />
-                      <span>{saving ? 'Saving...' : `Save ${scoreDraftCount || ''} score change${scoreDraftCount === 1 ? '' : 's'}`}</span>
+                      <span>{saving ? 'Saving...' : `Save ${itemDraftCount || ''} score change${itemDraftCount === 1 ? '' : 's'}`}</span>
                     </button>
                   ) : null}
                 </>
@@ -1126,7 +1219,10 @@ export function AdminGradebookPage({
                   selectedCategoryId={selectedCategory.id}
                   selectedScheduleId={selectedSchedule?.id ?? 0}
                   setFilter={setRosterFilter}
-                  setScoreDraft={setScoreDraft}
+                  editScore={editScore}
+                  applyPaste={applyMatrixPaste}
+                  scoresByCell={scoresByCell}
+                  scoreIssues={scoreIssues}
                   setStudentQuery={setStudentQuery}
                   studentQuery={studentQuery}
                   visibleRoster={visibleRoster}
@@ -1136,6 +1232,7 @@ export function AdminGradebookPage({
               ) : null}
 
               {message ? <p className="admin-message" role="status">{message}</p> : null}
+              {selectedSchedule ? <GradebookHistoryPanel api={api} schedule={selectedSchedule.id} item={selectedItem?.id} student={focusedStudent?.student} /> : null}
 
               {viewMode === 'ITEM' && !selectedItem ? (
                 <p className="admin-empty-line">Select or create a grade item to enter scores.</p>
@@ -1153,16 +1250,27 @@ export function AdminGradebookPage({
           onSaved={async (attempt) => {
             const wasCorrection = paperScoreTarget.attemptId !== null
             const scoreMessage = `${paperScoreTarget.studentName}: ${displayScore(attempt.score)} / ${displayScore(attempt.max_score)}`
-            const next = wasCorrection
-              ? null
-              : findNextPendingPaperTarget(data, paperScoreTarget.item, paperScoreTarget.student)
-            await refresh()
+            let next: { student: number | null; name?: string } = { student: null }
+            if (!wasCorrection) {
+              try {
+                next = await api(`/grades/items/${paperScoreTarget.item.id}/next-paper-student/?after=${paperScoreTarget.student}`)
+              } catch {
+                void refresh()
+                setMessage(`Saved ${scoreMessage}. The next pending student could not be loaded.`)
+                setPaperScoreTarget(null)
+                return
+              }
+            }
+            void refresh()
             if (wasCorrection) {
               setMessage(`Paper score corrected. ${scoreMessage}.`)
               setPaperScoreTarget(null)
-            } else if (next) {
+            } else if (next.student) {
               setMessage(`Saved ${scoreMessage}. Opening the next pending student.`)
-              setPaperScoreTarget({ ...next, notice: `Saved ${scoreMessage}. Next pending student:` })
+              setPaperScoreTarget({
+                attemptId: null, item: paperScoreTarget.item, student: next.student, studentName: next.name ?? '',
+                notice: `Saved ${scoreMessage}. Next pending student:`,
+              })
             } else {
               setMessage(`Saved ${scoreMessage}. Paper entry complete: no pending students remain.`)
               setPaperScoreTarget(null)
@@ -1171,6 +1279,7 @@ export function AdminGradebookPage({
           target={paperScoreTarget}
         />
       ) : null}
+      {scoreAction ? <GradebookActionDialog action={scoreAction} close={() => setScoreAction(null)} /> : null}
       {confirmPaperScoreDiscard ? (
         <div aria-labelledby="discard-paper-batch-title" aria-modal="true" className="class-score-discard" role="alertdialog">
           <div>
@@ -1368,7 +1477,10 @@ function MatrixScorePanel({
   selectedCategoryId,
   selectedScheduleId,
   setFilter,
-  setScoreDraft,
+  editScore,
+  applyPaste,
+  scoresByCell,
+  scoreIssues,
   setStudentQuery,
   studentQuery,
   visibleRoster,
@@ -1390,7 +1502,10 @@ function MatrixScorePanel({
   selectedCategoryId: number
   selectedScheduleId: number
   setFilter: (value: RosterFilter) => void
-  setScoreDraft: Dispatch<SetStateAction<ScoreDraft>>
+  editScore: (key: string, draft: ScoreCellDraft) => void
+  applyPaste: (drafts: ScoreDraft) => boolean
+  scoresByCell: Map<string, RouteData['gradeItemScores'][number]>
+  scoreIssues: Record<string, string>
   setStudentQuery: (value: string) => void
   studentQuery: string
   visibleRoster: {
@@ -1400,6 +1515,42 @@ function MatrixScorePanel({
     student_number: string
   }[]
 }) {
+  const table = useRef<HTMLTableElement>(null)
+  const [paste, setPaste] = useState<{ drafts: ScoreDraft; skipped: number; errors: string[] } | null>(null)
+
+  function previewPaste(text: string, firstRow: number, firstColumn: number) {
+    const drafts: ScoreDraft = {}
+    const errors: string[] = []
+    let skipped = 0
+    text.trimEnd().split(/\r?\n/).forEach((line, row) => {
+      line.split('\t').forEach((cell, column) => {
+        const value = cell.trim()
+        if (!value) {
+          skipped += 1
+          return
+        }
+        const enrollment = visibleRoster[firstRow + row]
+        const item = items[firstColumn + column]
+        if (!enrollment || !item) {
+          errors.push(`Clipboard row ${row + 1}, column ${column + 1} is outside the loaded grid.`)
+          return
+        }
+        const key = scoreDraftKey(item.id, enrollment.student)
+        const score = scoresByCell.get(key)
+        if (item.source_type !== 'MANUAL' || score?.status === 'EXCUSED' || score?.origin === 'OVERRIDE') {
+          errors.push(`${enrollment.student_name} · ${item.title} is read-only.`)
+          return
+        }
+        if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(value) || Number(value) > numeric(item.points_possible)) {
+          errors.push(`${enrollment.student_name} · ${item.title} needs a score from 0 to ${item.points_possible} with up to two decimal places.`)
+          return
+        }
+        drafts[key] = { ...(scoreDraft[key] ?? scoreCellDraft(item, score)), rawScore: value }
+      })
+    })
+    setPaste({ drafts, skipped, errors })
+  }
+
   return (
     <>
       <div className="gradebook-score-tools">
@@ -1413,7 +1564,7 @@ function MatrixScorePanel({
           />
         </label>
         <div className="gradebook-filter-chips" aria-label="Filter roster by submission status">
-          {(['ALL', 'PENDING', 'ONLINE', 'PAPER', 'EXCUSED', 'OVERRIDDEN'] as RosterFilter[]).map((option) => (
+          {(['ALL', 'PENDING', 'COMPLETE'] as const).map((option) => (
             <button
               aria-pressed={filter === option}
               className={filter === option ? 'active' : ''}
@@ -1426,8 +1577,17 @@ function MatrixScorePanel({
           ))}
         </div>
       </div>
+      {paste ? <div className="admin-message" role="status">
+        <strong>Paste preview</strong>
+        <p>{Object.keys(paste.drafts).length} valid scores · {paste.skipped} blanks skipped · {paste.errors.length} issues</p>
+        {paste.errors.length ? <ul>{paste.errors.slice(0, 8).map((error, index) => <li key={index}>{error}</li>)}</ul> : null}
+        <button type="button" disabled={saving || Boolean(paste.errors.length) || !Object.keys(paste.drafts).length} onClick={() => {
+          if (applyPaste(paste.drafts)) setPaste(null)
+        }}>Apply to pending edits</button>{' '}
+        <button type="button" onClick={() => setPaste(null)}>Cancel paste</button>
+      </div> : null}
       <div className="table-wrap">
-        <table className="admin-table gradebook-matrix-table mobile-card-table mobile-grade-matrix">
+        <table ref={table} className="admin-table gradebook-matrix-table mobile-card-table mobile-grade-matrix">
           <thead>
             <tr>
               <th>Student</th>
@@ -1442,7 +1602,7 @@ function MatrixScorePanel({
             </tr>
           </thead>
           <tbody>
-            {visibleRoster.map((enrollment) => {
+            {visibleRoster.map((enrollment, rowIndex) => {
               const categoryGrade = findCategoryGrade(
                 data,
                 selectedCategoryId,
@@ -1456,13 +1616,10 @@ function MatrixScorePanel({
                     <strong>{enrollment.student_name}</strong>
                     <span>{enrollment.student_number}</span>
                   </td>
-                  {items.map((item) => {
-                    const score = findItemScore(data, item.id, enrollment.student)
+                  {items.map((item, columnIndex) => {
                     const key = scoreDraftKey(item.id, enrollment.student)
-                    const draft = scoreDraft[key] ?? {
-                      rawScore: score?.raw_score ?? '',
-                      remarks: score?.remarks ?? '',
-                    }
+                    const score = scoresByCell.get(key)
+                    const draft = scoreDraft[key] ?? scoreCellDraft(item, score)
 
                     return (
                       <td data-label={item.source_title || item.title} key={item.id}>
@@ -1470,16 +1627,31 @@ function MatrixScorePanel({
                           className="gradebook-score-input gradebook-score-input--matrix"
                           max={numeric(item.points_possible)}
                           min="0"
-                          disabled={item.source_type !== 'MANUAL' || score?.status === 'EXCUSED'}
-                          onChange={(event) =>
-                            setScoreDraft((current) => ({
-                              ...current,
-                              [key]: {
-                                ...draft,
-                                rawScore: event.target.value,
-                              },
-                            }))
-                          }
+                          disabled={saving || item.source_type !== 'MANUAL' || score?.status === 'EXCUSED' || score?.origin === 'OVERRIDE'}
+                          aria-label={`${item.title} score for ${enrollment.student_name}`}
+                          aria-invalid={Boolean(scoreIssues[key])}
+                          data-score-cell={key}
+                          data-grid-row={rowIndex}
+                          data-grid-column={columnIndex}
+                          onChange={(event) => editScore(key, { ...draft, rawScore: event.target.value })}
+                          onPaste={(event) => {
+                            const value = event.clipboardData.getData('text/plain')
+                            if (!/[\t\n]/.test(value)) return
+                            event.preventDefault()
+                            previewPaste(value, rowIndex, columnIndex)
+                          }}
+                          onKeyDown={(event) => {
+                            const directions: Record<string, [number, number]> = {
+                              ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
+                            }
+                            const move = event.key === 'Enter' ? [event.shiftKey ? -1 : 1, 0] : event.altKey ? directions[event.key] : undefined
+                            if (!move) return
+                            event.preventDefault()
+                            const row = rowIndex + move[0]
+                            const column = columnIndex + move[1]
+                            table.current?.querySelector<HTMLInputElement>(`input[data-grid-row="${row}"][data-grid-column="${column}"]:enabled`)?.focus()
+                          }}
+                          step="0.01"
                           placeholder="-"
                           type="number"
                           value={draft.rawScore}
@@ -1572,55 +1744,11 @@ function getSourcePayload(sourceType: GradeItemSourceType, sourceId: string) {
   return {}
 }
 
-function filterScoreRoster({
-  data,
-  filter,
-  item,
-  query,
-  roster,
-  studentId,
-}: {
-  data: RouteData
-  filter: RosterFilter
-  item: GradeItem | null
-  query: string
-  roster: {
-    id: number
-    student: number
-    student_name: string
-    student_number: string
-  }[]
-  studentId: number | null
-}) {
-  const normalizedQuery = query.trim().toLowerCase()
-
-  return roster.filter((enrollment) => {
-    if (studentId && enrollment.student !== studentId) {
-      return false
-    }
-
-    if (
-      normalizedQuery &&
-      !`${enrollment.student_name} ${enrollment.student_number}`
-        .toLowerCase()
-        .includes(normalizedQuery)
-    ) {
-      return false
-    }
-
-    if (filter !== 'ALL') {
-      return getRosterStatus(data, item, enrollment.student) === filter
-    }
-
-    return true
-  })
-}
-
 function getRosterStatus(
   data: RouteData,
   item: GradeItem | null,
   studentId: number,
-): Exclude<RosterFilter, 'ALL'> {
+): RosterStatus {
   if (!item) return 'PENDING'
   const score = findItemScore(data, item.id, studentId)
   if (score?.status === 'EXCUSED') return 'EXCUSED'
@@ -1642,44 +1770,21 @@ function getRosterStatus(
         attempt.submission_method === 'ONLINE' &&
         attempt.is_submitted,
     )
-    if (online) return 'ONLINE'
+    if (online) return score ? 'ONLINE' : 'REVIEW'
   }
-  return score ? 'ONLINE' : 'PENDING'
+  return score ? (item.source_type === 'ATTENDANCE' ? 'ATTENDANCE' : 'MANUAL') : 'PENDING'
 }
 
 function getRosterStatusCounts(
   data: RouteData,
   item: GradeItem | null,
   roster: Array<{ student: number }>,
-): Record<Exclude<RosterFilter, 'ALL'>, number> {
-  const counts = { PENDING: 0, ONLINE: 0, PAPER: 0, EXCUSED: 0, OVERRIDDEN: 0 }
+): Record<RosterStatus, number> {
+  const counts = { PENDING: 0, ONLINE: 0, REVIEW: 0, PAPER: 0, MANUAL: 0, ATTENDANCE: 0, EXCUSED: 0, OVERRIDDEN: 0 }
   roster.forEach((enrollment) => {
     counts[getRosterStatus(data, item, enrollment.student)] += 1
   })
   return counts
-}
-
-function findNextPendingPaperTarget(
-  data: RouteData,
-  item: GradeItem,
-  currentStudentId: number,
-): PaperScoreTarget | null {
-  const roster = data.enrollments.filter(
-    (enrollment) => enrollment.schedule === item.schedule && enrollment.is_active,
-  )
-  const currentIndex = roster.findIndex((enrollment) => enrollment.student === currentStudentId)
-  const ordered = currentIndex >= 0
-    ? [...roster.slice(currentIndex + 1), ...roster.slice(0, currentIndex)]
-    : roster
-  const next = ordered.find(
-    (enrollment) => getRosterStatus(data, item, enrollment.student) === 'PENDING',
-  )
-  return next ? {
-    attemptId: null,
-    item,
-    student: next.student,
-    studentName: next.student_name,
-  } : null
 }
 
 function rosterFilterLabel(filter: RosterFilter) {
@@ -1687,16 +1792,23 @@ function rosterFilterLabel(filter: RosterFilter) {
     ALL: 'All',
     PENDING: 'Pending',
     ONLINE: 'Online',
+    REVIEW: 'Needs review',
+    MANUAL: 'Manual',
+    ATTENDANCE: 'Attendance',
+    COMPLETE: 'Complete',
     PAPER: 'Paper',
     EXCUSED: 'Excused',
     OVERRIDDEN: 'Overridden',
   } as const)[filter]
 }
 
-function rosterStatusLabel(status: Exclude<RosterFilter, 'ALL'>) {
+function rosterStatusLabel(status: RosterStatus) {
   return ({
     PENDING: 'Waiting for response',
     ONLINE: 'Submitted online',
+    REVIEW: 'Online · needs review',
+    MANUAL: 'Recorded manually',
+    ATTENDANCE: 'Synced from attendance',
     PAPER: 'Paper entered',
     EXCUSED: 'Excused',
     OVERRIDDEN: 'Score overridden',
@@ -1726,6 +1838,30 @@ function findCategoryGrade(
       grade.student === studentId &&
       grade.schedule === scheduleId,
   )
+}
+
+function scoreCellDraft(item: GradeItem, score: RouteData['gradeItemScores'][number] | undefined): ScoreCellDraft {
+  return {
+    rawScore: score?.raw_score ?? '',
+    remarks: score?.remarks ?? '',
+    originalScore: score?.raw_score ?? null,
+    scoreRevision: score?.computed_at ?? null,
+    itemRevision: item.updated_at,
+  }
+}
+
+function getScoreIssues(error: unknown, changes: Array<{ grade_item: number; student: number }>) {
+  if (!(error instanceof ApiError) || typeof error.data !== 'object' || !error.data || !('changes' in error.data)) return {}
+  const failures = error.data.changes
+  if (!failures || typeof failures !== 'object' || Array.isArray(failures)) return {}
+  const messages: Record<string, string> = {}
+  for (const [index, fields] of Object.entries(failures)) {
+    const change = changes[Number(index)]
+    if (!change || !fields || typeof fields !== 'object') continue
+    const detail = Object.entries(fields).map(([field, value]) => field === 'current' ? `Saved value ${value}` : String(value)).join(' ')
+    messages[scoreDraftKey(change.grade_item, change.student)] = detail
+  }
+  return messages
 }
 
 function scoreDraftKey(itemId: number, studentId: number) {

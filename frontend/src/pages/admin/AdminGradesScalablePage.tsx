@@ -213,20 +213,50 @@ function SetupView({ api, dataset, query, setDataset, setQuery }: DatasetProps<S
 function ApplyTemplatePanel({ api }: { api: AuthedRequest }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
-  const subjects = useQuery({ queryKey: ['apply-template-subjects'], queryFn: ({ signal }) => api<ApiList<Subject>>('/subjects/subjects/?limit=20', { signal }), enabled: open, staleTime: 60 * 60 * 1000 })
-  const templates = useQuery({ queryKey: ['apply-template-options'], queryFn: ({ signal }) => api<ApiList<GradingTemplate>>('/grades/templates/?limit=20', { signal }), enabled: open, staleTime: 60 * 60 * 1000 })
   const [subject, setSubject] = useState('')
   const [template, setTemplate] = useState('')
   const [message, setMessage] = useState('')
   const [saving, setSaving] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const [jobId, setJobId] = useState<string | null>(null)
+  const [subjectSearch, setSubjectSearch] = useState('')
+  const [templateSearch, setTemplateSearch] = useState('')
+  const subjectQuery = useDebouncedValue(subjectSearch, 250)
+  const templateQuery = useDebouncedValue(templateSearch, 250)
+  const subjects = useInfiniteQuery({
+    queryKey: ['grade-setup', 'apply-subjects', subjectQuery], initialPageParam: 0, enabled: open,
+    queryFn: ({ pageParam, signal }) => api<ApiList<Subject>>(`/subjects/subjects/?limit=20&offset=${pageParam}&search=${encodeURIComponent(subjectQuery)}`, { signal }),
+    getNextPageParam: (page) => Array.isArray(page) ? undefined : pageOffset(page.next),
+  })
+  const templates = useInfiniteQuery({
+    queryKey: ['grade-setup', 'apply-templates', templateQuery], initialPageParam: 0, enabled: open,
+    queryFn: ({ pageParam, signal }) => api<ApiList<GradingTemplate>>(`/grades/templates/?limit=20&offset=${pageParam}&search=${encodeURIComponent(templateQuery)}`, { signal }),
+    getNextPageParam: (page) => Array.isArray(page) ? undefined : pageOffset(page.next),
+  })
+  const impact = useQuery({
+    queryKey: ['grade-setup', 'apply-preview', subject, template], enabled: preview && Boolean(subject && template),
+    queryFn: ({ signal }) => api<{ created: string[]; updated: string[]; retained: string[]; weights: Record<string, string>; valid: boolean; class_count: number }>(`/grades/templates/${template}/apply-preview/?subject=${subject}`, { signal }),
+  })
+  const job = useQuery({
+    queryKey: ['grade-setup', 'recalculation', jobId], enabled: Boolean(jobId),
+    queryFn: ({ signal }) => api<{ status: string; progress: number; total: number }>(`/jobs/${jobId}/`, { signal }),
+    refetchInterval: (query) => ['SUCCEEDED', 'FAILED'].includes(query.state.data?.status ?? '') ? false : 3000,
+  })
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!preview) {
+      setPreview(true)
+      return
+    }
+    if (!impact.data?.valid || impact.isFetching) return
     setSaving(true)
     setMessage('')
     try {
-      await api(`/grades/templates/${template}/apply-to-subject/`, { method: 'POST', body: JSON.stringify({ subject: Number(subject) }) })
-      setMessage('Template applied.')
+      const result = await api<{ job?: string }>(`/grades/templates/${template}/apply-to-subject/`, { method: 'POST', body: JSON.stringify({ subject: Number(subject) }) })
+      setJobId(result.job ?? null)
+      setPreview(false)
+      setMessage(result.job ? 'Template applied. Grade recalculation is queued.' : 'Template applied and grades recalculated.')
       await queryClient.invalidateQueries({ queryKey: ['grade-setup'] })
       await queryClient.invalidateQueries({ queryKey: ['teacher-grades-overview'] })
     } catch (error) {
@@ -239,14 +269,31 @@ function ApplyTemplatePanel({ api }: { api: AuthedRequest }) {
   return (
     <section className="section-block">
       <SectionHeading title="Apply template" subtitle="Copy a configured grading structure to one subject." action={<button className="button button--secondary button--compact" onClick={() => setOpen((current) => !current)} type="button">{open ? 'Close' : 'Choose template'}</button>} />
-      {open ? <form className="admin-inline-form" onSubmit={submit}><label className="admin-field"><span>Template</span><select disabled={templates.isPending} onChange={(event) => setTemplate(event.target.value)} required value={template}><option value="">Select</option>{asArray(templates.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label className="admin-field"><span>Subject</span><select disabled={subjects.isPending} onChange={(event) => setSubject(event.target.value)} required value={subject}><option value="">Select</option>{asArray(subjects.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.code} {item.name}</option>)}</select></label><button className="button button--primary" disabled={saving} type="submit"><Icon name="save" /><span>{saving ? 'Applying...' : 'Apply'}</span></button>{message ? <p className="admin-message" role="status">{message}</p> : null}</form> : null}
+      {open ? <form className="admin-inline-form" onSubmit={submit}>
+        <label className="admin-field"><span>Search templates</span><input type="search" value={templateSearch} onChange={(event) => { setTemplateSearch(event.target.value); setTemplate(''); setPreview(false) }} /></label>
+        <label className="admin-field"><span>Template</span><select required value={template} onChange={(event) => { setTemplate(event.target.value); setPreview(false) }}><option value="">Select</option>{templates.data?.pages.flatMap((page) => asArray(page)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+        {templates.hasNextPage ? <button type="button" onClick={() => void templates.fetchNextPage()}>Load more templates</button> : null}
+        <label className="admin-field"><span>Search subjects</span><input type="search" value={subjectSearch} onChange={(event) => { setSubjectSearch(event.target.value); setSubject(''); setPreview(false) }} /></label>
+        <label className="admin-field"><span>Subject</span><select required value={subject} onChange={(event) => { setSubject(event.target.value); setPreview(false) }}><option value="">Select</option>{subjects.data?.pages.flatMap((page) => asArray(page)).map((item) => <option key={item.id} value={item.id}>{item.code} {item.name}</option>)}</select></label>
+        {subjects.hasNextPage ? <button type="button" onClick={() => void subjects.fetchNextPage()}>Load more subjects</button> : null}
+        <button className="button button--primary" disabled={saving || (preview && (!impact.data?.valid || impact.isFetching))} type="submit">{saving ? 'Applying…' : preview ? 'Apply template' : 'Preview changes'}</button>
+        {preview && impact.isError ? <p role="alert">{toErrorMessage(impact.error)} <button type="button" onClick={() => void impact.refetch()}>Retry</button></p> : null}
+        {preview && impact.data ? <div>
+          <p>{impact.data.class_count} active classes will use these settings.</p>
+          <p>{Object.entries(impact.data.weights).map(([period, weight]) => `${period} ${weight}%`).join(' · ')}</p>
+          <p>New: {impact.data.created.join(', ') || 'None'}. Updated: {impact.data.updated.join(', ') || 'None'}. Retained: {impact.data.retained.join(', ') || 'None'}.</p>
+          {!impact.data.valid ? <p role="alert">Every period must total 100% before applying.</p> : null}
+        </div> : null}
+        {message ? <p className="admin-message" role="status">{message}</p> : null}
+        {jobId && job.data ? <p role="status">{job.data.status === 'FAILED' ? 'Grade recalculation failed.' : job.data.status === 'SUCCEEDED' ? 'Grade recalculation complete.' : `Recalculated ${job.data.progress} of ${job.data.total} enrollments.`}</p> : null}
+      </form> : null}
     </section>
   )
 }
 
 function GradeClassCard({ card }: { card: TeacherClassGradeSummary }) {
   const schedule = card.schedule
-  return <article className="grade-class-card"><div className="grade-class-card__header"><span className="grade-class-card__icon"><Icon name="grade" /></span><div><strong>{schedule.subject_code} {schedule.section || 'No section'}</strong><span>{schedule.subject_name}</span></div><span className={card.weights_ready ? 'grade-setup-badge grade-setup-badge--ready' : 'grade-setup-badge'}>{card.weights_ready ? 'Setup ready' : `${card.configured_period_count}/4 periods set`}</span></div><dl className="grade-class-card__meta"><div><dt>Students</dt><dd>{card.active_student_count}</dd></div><div><dt>Grade items</dt><dd>{card.grade_item_count}</dd></div><div><dt>Pending</dt><dd>{card.pending_item_count}</dd></div></dl><div className="grade-class-card__progress"><div><span>Period completion</span><strong>{card.completion_percent}%</strong></div><div className="progress-line"><span style={{ width: `${card.completion_percent}%` }} /></div><small>{card.completed_period_count} of {card.expected_period_count} student-period records complete</small></div><div className="grade-class-card__footer"><span><Icon name="calendar" /> {schedule.term_name}</span><Link className="button button--primary button--compact" to={`/admin/classes?schedule=${schedule.id}`}><span>Open class</span><Icon name="arrow-right" /></Link></div></article>
+  return <article className="grade-class-card"><div className="grade-class-card__header"><span className="grade-class-card__icon"><Icon name="grade" /></span><div><strong>{schedule.subject_code} {schedule.section || 'No section'}</strong><span>{schedule.subject_name}</span></div><span className={card.weights_ready ? 'grade-setup-badge grade-setup-badge--ready' : 'grade-setup-badge'}>{card.weights_ready ? 'Setup ready' : `${card.configured_period_count}/4 periods set`}</span></div><dl className="grade-class-card__meta"><div><dt>Students</dt><dd>{card.active_student_count}</dd></div><div><dt>Grade items</dt><dd>{card.grade_item_count}</dd></div><div><dt>Pending</dt><dd>{card.pending_item_count}</dd></div></dl><div className="grade-class-card__progress"><div><span>Period completion</span><strong>{card.completion_percent}%</strong></div><div className="progress-line"><span style={{ width: `${card.completion_percent}%` }} /></div><small>{card.completed_period_count} of {card.expected_period_count} student-period records complete</small></div><div className="grade-class-card__footer"><span><Icon name="calendar" /> {schedule.term_name}</span><Link className="button button--primary button--compact" to={`/admin/classes?schedule=${schedule.id}`}><span>Open class</span><Icon name="arrow-right" /></Link><Link className="button button--secondary button--compact" to={`/admin/gradebook?schedule=${schedule.id}`}>Open Gradebook</Link></div></article>
 }
 
 function HubTab({ active, icon, label, onClick }: { active: boolean; icon: 'dashboard' | 'edit'; label: string; onClick: () => void }) {

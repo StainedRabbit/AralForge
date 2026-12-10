@@ -24,6 +24,41 @@ def policy_for_subject(subject):
     return policy
 
 
+def weighted_category_values(raw, total, weight, policy):
+    transmuted = transmute_score(
+        raw, total,
+        getattr(policy, 'transmutation_base', Decimal('60')),
+        getattr(policy, 'transmutation_scale', Decimal('40')),
+    )
+    return transmuted, transmuted * weight / Decimal('100') if transmuted is not None else None
+
+
+def item_category_values(items, scores):
+    resolved = len(scores)
+    pending = len(items) - resolved
+    graded = {
+        item_id: score for item_id, score in scores.items()
+        if score.status == StudentGradeItemScore.Status.GRADED and score.raw_score is not None
+    }
+    raw = total = None
+    if pending:
+        completion = GradeCompletionStatus.PENDING
+        reason = f'{pending} required item(s) are unresolved.'
+    elif not graded:
+        completion = GradeCompletionStatus.NOT_APPLICABLE
+        reason = 'Every required item is excused.'
+    else:
+        completion = GradeCompletionStatus.COMPLETE
+        reason = ''
+        raw = sum((score.raw_score for score in graded.values()), Decimal('0'))
+        total = sum((item.points_possible for item in items if item.pk in graded), Decimal('0'))
+    return {
+        'raw_score': raw, 'total_score': total, 'completion_status': completion,
+        'required_item_count': len(items), 'resolved_item_count': resolved,
+        'pending_item_count': pending, 'withheld_reason': reason,
+    }
+
+
 def compute_student_category_grade(
     student, grade_category, raw_score, total_score, is_item_computed=False, schedule=None,
     completion_status=GradeCompletionStatus.COMPLETE, required_item_count=0,
@@ -33,11 +68,9 @@ def compute_student_category_grade(
     transmuted_grade = None
     weighted_score = None
     if completion_status == GradeCompletionStatus.COMPLETE:
-        transmuted_grade = transmute_score(
-            raw_score, total_score, policy.transmutation_base, policy.transmutation_scale
+        transmuted_grade, weighted_score = weighted_category_values(
+            raw_score, total_score, grade_category.weight, policy,
         )
-        if transmuted_grade is not None:
-            weighted_score = transmuted_grade * (grade_category.weight / Decimal('100'))
 
     return StudentCategoryGrade.objects.update_or_create(
         student=student, subject=grade_category.subject, grade_category=grade_category, schedule=schedule,
@@ -72,46 +105,47 @@ def compute_period_grade(student, subject, grading_period, schedule=None):
             grade_category__grading_period=grading_period,
         )
     }
-    required = sum(grade.required_item_count for grade in category_grades.values())
-    resolved = sum(grade.resolved_item_count for grade in category_grades.values())
-    pending = sum(grade.pending_item_count for grade in category_grades.values())
-    weights_valid = bool(categories) and sum(category.weight for category in categories) == Decimal('100')
-    every_category_resolved = bool(categories) and all(
-        category.id in category_grades
-        and category_grades[category.id].completion_status in {
-            GradeCompletionStatus.COMPLETE, GradeCompletionStatus.NOT_APPLICABLE
-        }
-        and category_grades[category.id].required_item_count > 0
-        for category in categories
-    )
-
-    raw_score = None
-    status = GradeCompletionStatus.PENDING
-    reason = 'Required grade items are still pending.'
-    if not weights_valid:
-        reason = 'Category weights must total exactly 100%.'
-    elif every_category_resolved:
-        applicable = [
-            grade for grade in category_grades.values()
-            if grade.completion_status == GradeCompletionStatus.COMPLETE
-        ]
-        if applicable:
-            applicable_weight = sum(grade.grade_category.weight for grade in applicable)
-            raw_score = sum(grade.weighted_score for grade in applicable) * Decimal('100') / applicable_weight
-            status = GradeCompletionStatus.COMPLETE
-            reason = ''
-        else:
-            status = GradeCompletionStatus.NOT_APPLICABLE
-            reason = 'Every required item in this period is excused.'
-
+    values = period_grade_values(categories, category_grades)
     return PeriodGrade.objects.update_or_create(
         student=student, subject=subject, grading_period=grading_period, schedule=schedule,
-        defaults={
-            'raw_score': raw_score, 'completion_status': status,
-            'required_item_count': required, 'resolved_item_count': resolved,
-            'pending_item_count': max(required - resolved, pending), 'withheld_reason': reason,
-        },
+        defaults=values,
     )[0]
+
+
+def period_grade_values(categories, grades):
+    required = sum(grade.required_item_count for grade in grades.values())
+    resolved = sum(grade.resolved_item_count for grade in grades.values())
+    pending = sum(grade.pending_item_count for grade in grades.values())
+    raw_score = None
+    completion = GradeCompletionStatus.PENDING
+    reason = 'Required grade items are still pending.'
+    if not categories or sum(category.weight for category in categories) != Decimal('100'):
+        reason = 'Category weights must total exactly 100%.'
+    elif all(
+        category.id in grades
+        and grades[category.id].completion_status in {
+            GradeCompletionStatus.COMPLETE, GradeCompletionStatus.NOT_APPLICABLE,
+        }
+        and grades[category.id].required_item_count > 0
+        for category in categories
+    ):
+        applicable = [
+            grade for grade in grades.values()
+            if grade.completion_status == GradeCompletionStatus.COMPLETE
+        ]
+        applicable_weight = sum(grade.grade_category.weight for grade in applicable)
+        if applicable_weight:
+            raw_score = sum(grade.weighted_score for grade in applicable) * Decimal('100') / applicable_weight
+            completion = GradeCompletionStatus.COMPLETE
+            reason = ''
+        else:
+            completion = GradeCompletionStatus.NOT_APPLICABLE
+            reason = 'There are no graded categories with a positive weight.'
+    return {
+        'raw_score': raw_score, 'completion_status': completion,
+        'required_item_count': required, 'resolved_item_count': resolved,
+        'pending_item_count': max(required - resolved, pending), 'withheld_reason': reason,
+    }
 
 
 def compute_final_grade(student, subject, schedule=None):
@@ -137,29 +171,27 @@ def compute_final_grade(student, subject, schedule=None):
             FinalGrade.objects.filter(pk=final.pk).update(final_grade=final.final_grade)
         return final
 
-    complete = all(
-        period in period_grades and period_grades[period].completion_status == GradeCompletionStatus.COMPLETE
-        for period in GradingPeriod.values
-    )
-    completed_count = sum(
-        grade.completion_status == GradeCompletionStatus.COMPLETE for grade in period_grades.values()
-    )
+    return FinalGrade.objects.update_or_create(
+        student=student, subject=subject, schedule=schedule,
+        defaults=scheduled_final_values(period_grades),
+    )[0]
+
+
+def scheduled_final_values(grades):
     values = {
-        period: period_grades[period].raw_score
-        if period in period_grades and period_grades[period].completion_status == GradeCompletionStatus.COMPLETE
+        period: grades[period].raw_score
+        if period in grades and grades[period].completion_status == GradeCompletionStatus.COMPLETE
         else None
         for period in GradingPeriod.values
     }
-    return FinalGrade.objects.update_or_create(
-        student=student, subject=subject, schedule=schedule,
-        defaults={
-            'prelim_grade': values[GradingPeriod.PRELIM], 'midterm_grade': values[GradingPeriod.MIDTERM],
-            'prefinal_grade': values[GradingPeriod.PREFINAL], 'final_period_grade': values[GradingPeriod.FINAL],
-            'completion_status': GradeCompletionStatus.COMPLETE if complete else GradeCompletionStatus.PENDING,
-            'completed_period_count': completed_count, 'required_period_count': 4,
-            'withheld_reason': '' if complete else f'{4 - completed_count} grading period(s) are unresolved.',
-        },
-    )[0]
+    unresolved = [GradingPeriod(period).label for period, value in values.items() if value is None]
+    return {
+        'prelim_grade': values[GradingPeriod.PRELIM], 'midterm_grade': values[GradingPeriod.MIDTERM],
+        'prefinal_grade': values[GradingPeriod.PREFINAL], 'final_period_grade': values[GradingPeriod.FINAL],
+        'completion_status': GradeCompletionStatus.PENDING if unresolved else GradeCompletionStatus.COMPLETE,
+        'completed_period_count': len(values) - len(unresolved), 'required_period_count': len(values),
+        'withheld_reason': f"Unresolved grading periods: {', '.join(unresolved)}." if unresolved else '',
+    }
 
 
 def recompute_from_item_score(item_score):
@@ -190,29 +222,10 @@ def recompute_student_category_from_items(student, grade_category, schedule=None
             student=student, grade_category=grade_category, schedule=None
         ).first()
     else:
-        resolved_scores = [scores[item.id] for item in items if item.id in scores]
-        pending = len(items) - len(resolved_scores)
-        graded = [score for score in resolved_scores if score.status == StudentGradeItemScore.Status.GRADED]
-        if pending:
-            category_grade = compute_student_category_grade(
-                student, grade_category, None, None, True, schedule,
-                GradeCompletionStatus.PENDING, len(items), len(resolved_scores), pending,
-                f'{pending} required item(s) are unresolved.',
-            )
-        elif not graded:
-            category_grade = compute_student_category_grade(
-                student, grade_category, None, None, True, schedule,
-                GradeCompletionStatus.NOT_APPLICABLE, len(items), len(resolved_scores), 0,
-                'Every required item is excused.',
-            )
-        else:
-            category_grade = compute_student_category_grade(
-                student, grade_category,
-                sum((score.raw_score for score in graded), Decimal('0')),
-                sum((score.grade_item.points_possible for score in graded), Decimal('0')),
-                True, schedule, GradeCompletionStatus.COMPLETE,
-                len(items), len(resolved_scores), 0, '',
-            )
+        category_grade = compute_student_category_grade(
+            student, grade_category, is_item_computed=True, schedule=schedule,
+            **item_category_values(items, scores),
+        )
 
     period_grade = compute_period_grade(student, grade_category.subject, grade_category.grading_period, schedule)
     final_grade = compute_final_grade(student, grade_category.subject, schedule)
@@ -325,55 +338,18 @@ def recompute_student_categories_bulk(affected):
         if not target_items:
             empty_targets.append((schedule_id, student_id, category_id))
             continue
-        resolved_scores = [
-            scores[(student_id, item.id)]
-            for item in target_items
-            if (student_id, item.id) in scores
-        ]
-        required = len(target_items)
-        resolved = len(resolved_scores)
-        pending = required - resolved
-        graded = [score for score in resolved_scores if score.status == StudentGradeItemScore.Status.GRADED]
-        raw_score = total_score = transmuted_grade = weighted_score = None
-        if pending:
-            completion = GradeCompletionStatus.PENDING
-            reason = f'{pending} required item(s) are unresolved.'
-        elif not graded:
-            completion = GradeCompletionStatus.NOT_APPLICABLE
-            reason = 'Every required item is excused.'
-        else:
-            completion = GradeCompletionStatus.COMPLETE
-            reason = ''
-            raw_score = sum((score.raw_score for score in graded), Decimal('0'))
-            graded_item_ids = {score.grade_item_id for score in graded}
-            total_score = sum(
-                (item.points_possible for item in target_items if item.id in graded_item_ids),
-                Decimal('0'),
+        category_scores = {item.pk: scores[(student_id, item.pk)] for item in target_items if (student_id, item.pk) in scores}
+        values = item_category_values(target_items, category_scores)
+        transmuted = weighted = None
+        if values['completion_status'] == GradeCompletionStatus.COMPLETE:
+            transmuted, weighted = weighted_category_values(
+                values['raw_score'], values['total_score'], category.weight,
+                getattr(category.subject, 'grading_policy', None),
             )
-            policy = getattr(category.subject, 'grading_policy', None)
-            transmuted_grade = transmute_score(
-                raw_score,
-                total_score,
-                getattr(policy, 'transmutation_base', Decimal('60')),
-                getattr(policy, 'transmutation_scale', Decimal('40')),
-            )
-            weighted_score = transmuted_grade * category.weight / Decimal('100')
         category_rows.append(StudentCategoryGrade(
-            schedule_id=schedule_id,
-            subject_id=category.subject_id,
-            student_id=student_id,
-            grade_category_id=category_id,
-            raw_score=raw_score,
-            total_score=total_score,
-            transmuted_grade=transmuted_grade,
-            weighted_score=weighted_score,
-            is_item_computed=True,
-            completion_status=completion,
-            required_item_count=required,
-            resolved_item_count=resolved,
-            pending_item_count=pending,
-            withheld_reason=reason,
-            computed_at=now,
+            schedule_id=schedule_id, subject_id=category.subject_id, student_id=student_id,
+            grade_category_id=category_id, transmuted_grade=transmuted, weighted_score=weighted,
+            is_item_computed=True, computed_at=now, **values,
         ))
     if empty_targets:
         empty_grade_ids = [
@@ -425,45 +401,13 @@ def recompute_student_categories_bulk(affected):
     for student_id, subject_id, period, schedule_id in period_targets:
         configured = categories_by_period[(subject_id, period)]
         grades = category_grades[(schedule_id, student_id, period)]
-        required = sum(grade.required_item_count for grade in grades.values())
-        resolved = sum(grade.resolved_item_count for grade in grades.values())
-        pending = sum(grade.pending_item_count for grade in grades.values())
-        weights_valid = bool(configured) and sum(category.weight for category in configured) == Decimal('100')
-        every_resolved = bool(configured) and all(
-            category.id in grades
-            and grades[category.id].completion_status in {
-                GradeCompletionStatus.COMPLETE, GradeCompletionStatus.NOT_APPLICABLE,
-            }
-            and grades[category.id].required_item_count > 0
-            for category in configured
-        )
-        raw_score = None
-        completion = GradeCompletionStatus.PENDING
-        reason = 'Required grade items are still pending.'
-        if not weights_valid:
-            reason = 'Category weights must total exactly 100%.'
-        elif every_resolved:
-            applicable = [grade for grade in grades.values() if grade.completion_status == GradeCompletionStatus.COMPLETE]
-            if applicable:
-                applicable_weight = sum(grade.grade_category.weight for grade in applicable)
-                raw_score = sum(grade.weighted_score for grade in applicable) * Decimal('100') / applicable_weight
-                completion = GradeCompletionStatus.COMPLETE
-                reason = ''
-            else:
-                completion = GradeCompletionStatus.NOT_APPLICABLE
-                reason = 'Every required item in this period is excused.'
         period_rows.append(PeriodGrade(
             schedule_id=schedule_id,
             subject_id=subject_id,
             student_id=student_id,
             grading_period=period,
-            raw_score=raw_score,
-            completion_status=completion,
-            required_item_count=required,
-            resolved_item_count=resolved,
-            pending_item_count=max(required - resolved, pending),
-            withheld_reason=reason,
             computed_at=now,
+            **period_grade_values(configured, grades),
         ))
         final_targets.add((student_id, subject_id, schedule_id))
     period_fields = (
@@ -497,47 +441,12 @@ def recompute_student_categories_bulk(affected):
     }
     final_rows = []
     for student_id, subject_id, schedule_id in final_targets:
-        grades = periods_by_student[(schedule_id, student_id)]
-        complete = all(
-            period in grades and grades[period].completion_status == GradeCompletionStatus.COMPLETE
-            for period in GradingPeriod.values
+        final = FinalGrade(
+            schedule_id=schedule_id, subject=subjects[subject_id], student_id=student_id, computed_at=now,
+            **scheduled_final_values(periods_by_student[(schedule_id, student_id)]),
         )
-        completed_count = sum(
-            grade.completion_status == GradeCompletionStatus.COMPLETE
-            for grade in grades.values()
-        )
-        values = {
-            period: grades[period].raw_score
-            if period in grades and grades[period].completion_status == GradeCompletionStatus.COMPLETE
-            else None
-            for period in GradingPeriod.values
-        }
-        subject = subjects[subject_id]
-        policy = getattr(subject, 'grading_policy', None)
-        weights = {
-            GradingPeriod.PRELIM: getattr(policy, 'prelim_weight', Decimal('25')),
-            GradingPeriod.MIDTERM: getattr(policy, 'midterm_weight', Decimal('25')),
-            GradingPeriod.PREFINAL: getattr(policy, 'prefinal_weight', Decimal('25')),
-            GradingPeriod.FINAL: getattr(policy, 'final_weight', Decimal('25')),
-        }
-        final_score = None
-        if complete:
-            final_score = sum(values[period] * weights[period] / Decimal('100') for period in GradingPeriod.values)
-        final_rows.append(FinalGrade(
-            schedule_id=schedule_id,
-            subject_id=subject_id,
-            student_id=student_id,
-            prelim_grade=values[GradingPeriod.PRELIM],
-            midterm_grade=values[GradingPeriod.MIDTERM],
-            prefinal_grade=values[GradingPeriod.PREFINAL],
-            final_period_grade=values[GradingPeriod.FINAL],
-            final_grade=final_score,
-            completion_status=GradeCompletionStatus.COMPLETE if complete else GradeCompletionStatus.PENDING,
-            completed_period_count=completed_count,
-            required_period_count=4,
-            withheld_reason='' if complete else f'{4 - completed_count} grading period(s) are unresolved.',
-            computed_at=now,
-        ))
+        final.final_grade = final.calculate_final_grade()
+        final_rows.append(final)
     final_fields = (
         'subject', 'prelim_grade', 'midterm_grade', 'prefinal_grade',
         'final_period_grade', 'final_grade', 'completion_status',

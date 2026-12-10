@@ -8,6 +8,7 @@ from attendance.models import AttendanceRecord
 from gamification.models import PointLedger
 from grades.models import (
     FinalGrade,
+    GradeChange,
     GradePublication,
     PeriodGrade,
     PublishedStudentGrade,
@@ -36,6 +37,7 @@ def retention_preview(closure):
     counts = {
         'attendance_records': AttendanceRecord.objects.filter(session__schedule_id__in=schedule_ids).count(),
         'grade_item_scores': StudentGradeItemScore.objects.filter(grade_item__schedule_id__in=schedule_ids).count(),
+        'grade_changes': GradeChange.objects.filter(schedule_id__in=schedule_ids).count(),
         'category_grades': StudentCategoryGrade.objects.filter(schedule_id__in=schedule_ids).count(),
         'period_grades': PeriodGrade.objects.filter(schedule_id__in=schedule_ids).count(),
         'final_grades': FinalGrade.objects.filter(schedule_id__in=schedule_ids).count(),
@@ -84,6 +86,7 @@ def execute_retention_purge(closure, actor):
 
     AttendanceRecord.objects.filter(session__schedule_id__in=schedule_ids).delete()
     StudentGradeItemScore.objects.filter(grade_item__schedule_id__in=schedule_ids).delete()
+    GradeChange.objects.filter(schedule_id__in=schedule_ids).delete()
     StudentCategoryGrade.objects.filter(schedule_id__in=schedule_ids).delete()
     PeriodGrade.objects.filter(schedule_id__in=schedule_ids).delete()
     FinalGrade.objects.filter(schedule_id__in=schedule_ids).delete()

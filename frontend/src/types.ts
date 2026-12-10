@@ -724,6 +724,7 @@ export type GradeItemSourceType =
 
 export type GradeItem = {
   id: number
+  saved_score_count?: number
   schedule: number | null
   grade_category: number
   subject: number
@@ -888,6 +889,7 @@ export type TeacherGradesOverviewPage = Omit<ApiPage<TeacherClassGradeSummary>, 
 
 export type TeacherGradebookPage = {
   schedule: SubjectSchedule
+  period?: 'PRELIM' | 'MIDTERM' | 'PREFINAL' | 'FINAL'
   enrollments: ScheduleStudent[]
   categories: GradeCategory[]
   items: GradeItem[]
@@ -898,7 +900,9 @@ export type TeacherGradebookPage = {
   activity_attempts: ModuleActivityAttempt[]
   attendance_sessions: AttendanceSession[]
   users: User[]
-  status_counts: Record<'PENDING' | 'ONLINE' | 'PAPER' | 'EXCUSED' | 'OVERRIDDEN', number>
+  status_counts: Record<'PENDING' | 'ONLINE' | 'REVIEW' | 'PAPER' | 'MANUAL' | 'ATTENDANCE' | 'EXCUSED' | 'OVERRIDDEN', number>
+  row_statuses: Record<number, string>
+  setup?: { category_weight: string; categories_without_required_items: Array<{ id: number; name: string }> } | null
   count: number
   total_count: number
   next: number | string | null

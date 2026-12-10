@@ -1168,7 +1168,7 @@ class PaperActivityScoreBatchSerializer(serializers.Serializer):
             'module_activity',
         ),
     )
-    scores = PaperActivityScoreRowSerializer(many=True, allow_empty=False)
+    scores = PaperActivityScoreRowSerializer(many=True, allow_empty=False, max_length=500)
 
     def validate(self, attrs):
         item = attrs['grade_item']

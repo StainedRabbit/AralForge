@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, CharField, Count, Exists, Max, OuterRef, Q, Subquery, Sum, Value, When
+from django.db.models import Case, CharField, Count, Exists, F, Max, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Lower
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -36,8 +36,10 @@ from .models import (
     FinalGrade,
     GradeCategory,
     GradeCategoryChoices,
+    GradeChange,
     GradeItem,
     GradePublication,
+    GradeReleasePilot,
     GradeItemSourceType,
     GradingTemplate,
     GradingTemplateItem,
@@ -59,40 +61,44 @@ from .serializers import (
     StudentGradeItemScoreSerializer,
     SubjectGradingPolicySerializer,
 )
-from .publication import build_publication_snapshots, snapshot_digest
+from .history import score_change, score_values
+from .publication import build_publication_snapshots, publication_preview, snapshot_digest
+from .score_validation import validate_grade_score, validate_score_reason
 
 
 class StudentGradeOverviewView(APIView):
     def get(self, request):
         if request.user.is_admin_teacher:
             return Response({'detail': 'Student grade overview is only available to students.'}, status=403)
-        if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
-            publications = GradePublication.objects.filter(
-                withdrawn_at__isnull=True,
-                student_snapshots__student=request.user,
-                schedule__is_active=True,
-                schedule__students__student=request.user,
-                schedule__students__is_active=True,
-            ).select_related(
-                'schedule__subject', 'schedule__school_year_semester__school_year',
-                'published_by', 'withdrawn_by',
-            ).prefetch_related('student_snapshots').distinct()
-            for publication in publications:
-                publication._prefetched_objects_cache['student_snapshots'] = [
-                    snapshot for snapshot in publication.student_snapshots.all()
-                    if snapshot.student_id == request.user.id
-                ]
-            return Response({
-                'publications': GradePublicationSerializer(publications, many=True).data,
-                'drafts_hidden': True,
-            })
         enrollments = ScheduleStudent.objects.select_related(
             'schedule__subject', 'schedule__school_year_semester__school_year', 'student',
         ).filter(student=request.user, is_active=True, schedule__is_active=True)
+        pilot_enrollments = enrollments
+        if not settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
+            pilot_enrollments = pilot_enrollments.filter(schedule__grade_release_pilot__isnull=False)
+        pilot_ids = pilot_enrollments.values('schedule_id')
+        publications = GradePublication.objects.filter(
+            withdrawn_at__isnull=True, schedule_id__in=pilot_ids,
+            student_snapshots__student=request.user,
+        ).select_related('published_by', 'withdrawn_by').prefetch_related(Prefetch(
+            'student_snapshots', queryset=PublishedStudentGrade.objects.filter(student=request.user),
+        ))
+        release_data = {
+            'publications': GradePublicationSerializer(publications, many=True).data,
+            'publication_schedules': SubjectScheduleSerializer(
+                SubjectSchedule.objects.filter(pk__in=pilot_ids), many=True, context={'request': request},
+            ).data,
+        }
+        if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
+            return Response({
+                'publications': release_data['publications'], 'drafts_hidden': True,
+            }, headers={'Cache-Control': 'no-store'})
+        enrollments = enrollments.exclude(schedule_id__in=pilot_ids)
         schedule_ids = enrollments.values_list('schedule_id', flat=True)
         categories = GradeCategory.objects.filter(subject__schedules__id__in=schedule_ids).distinct()
         context = {'request': request}
         return Response({
+            **release_data,
             'enrollments': ScheduleStudentSerializer(enrollments, many=True, context=context).data,
             'schedules': SubjectScheduleSerializer(
                 SubjectSchedule.objects.filter(id__in=schedule_ids), many=True, context=context,
@@ -109,7 +115,7 @@ class StudentGradeOverviewView(APIView):
             ).data,
             'points': PointLedgerSerializer(PointLedger.objects.filter(student=request.user), many=True, context=context).data,
             'levels': LevelRuleSerializer(LevelRule.objects.all(), many=True, context=context).data,
-        })
+        }, headers={'Cache-Control': 'no-store'})
 
 
 class TeacherGradesOverviewView(APIView):
@@ -155,7 +161,10 @@ class TeacherGradesOverviewView(APIView):
         )
         pending_counts = {
             row['schedule_id']: row['total'] or 0
-            for row in StudentCategoryGrade.objects.filter(schedule_id__in=schedule_ids)
+            for row in StudentCategoryGrade.objects.filter(
+                schedule_id__in=schedule_ids,
+                schedule__students__is_active=True, schedule__students__student_id=F('student_id'),
+            )
             .values('schedule_id')
             .annotate(total=Sum('pending_item_count'))
         }
@@ -163,6 +172,7 @@ class TeacherGradesOverviewView(APIView):
             PeriodGrade.objects.filter(
                 schedule_id__in=schedule_ids,
                 completion_status='COMPLETE',
+                schedule__students__is_active=True, schedule__students__student_id=F('student_id'),
             ),
             'schedule_id',
         )
@@ -206,19 +216,19 @@ class TeacherGradesOverviewView(APIView):
                 ) if expected_periods else 0,
             })
 
-        active_schedules = managed_schedules_for(request.user, SubjectSchedule.objects.filter(is_active=True))
+        active_schedules = schedules.order_by()
         summary = {
             'active_classes': active_schedules.count(),
             'active_enrollments': ScheduleStudent.objects.filter(
-                schedule__is_active=True, is_active=True,
+                schedule__in=active_schedules, is_active=True,
             ).count(),
-            'grade_items': GradeItem.objects.filter(schedule__is_active=True).count(),
+            'grade_items': GradeItem.objects.filter(schedule__in=active_schedules).count(),
             'pending_records': (
-                StudentCategoryGrade.objects.filter(completion_status='PENDING').count()
-                + PeriodGrade.objects.filter(completion_status='PENDING').count()
-                + FinalGrade.objects.filter(completion_status='PENDING').count()
+                StudentCategoryGrade.objects.filter(schedule__in=active_schedules, completion_status='PENDING').count()
+                + PeriodGrade.objects.filter(schedule__in=active_schedules, completion_status='PENDING').count()
+                + FinalGrade.objects.filter(schedule__in=active_schedules, completion_status='PENDING').count()
             ),
-            'completed_finals': FinalGrade.objects.filter(completion_status='COMPLETE').count(),
+            'completed_finals': FinalGrade.objects.filter(schedule__in=active_schedules, completion_status='COMPLETE').count(),
         }
         terms = SchoolYearSemester.objects.select_related('school_year').order_by(
             '-school_year__start_year', 'semester', 'id',
@@ -245,22 +255,34 @@ class TeacherGradebookView(APIView):
             schedule_id,
             SubjectSchedule.objects.select_related('subject', 'school_year_semester__school_year'),
         )
-        period = request.query_params.get('period', 'PRELIM').strip().upper()
-        categories = GradeCategory.objects.filter(subject=schedule.subject)
+        requested_item = request.query_params.get('item', '').strip()
+        requested_category = request.query_params.get('category', '').strip()
+        requested_period = request.query_params.get('period', '').strip().upper()
+        if not requested_period and requested_item.isdigit():
+            requested_period = GradeItem.objects.filter(pk=requested_item, schedule=schedule).values_list(
+                'grade_category__grading_period', flat=True,
+            ).first()
+        if not requested_period and requested_category.isdigit():
+            requested_period = GradeCategory.objects.filter(pk=requested_category, subject=schedule.subject).values_list(
+                'grading_period', flat=True,
+            ).first()
+        period = requested_period or 'PRELIM'
+        if period not in GradePublication.Period.values or period == GradePublication.Period.OVERALL:
+            raise serializers.ValidationError({'period': 'Select a valid grading period.'})
+        categories = GradeCategory.objects.filter(subject=schedule.subject).select_related('subject', 'template_item')
         if period:
             categories = categories.filter(grading_period=period)
         categories = categories.order_by('category', 'name', 'id')
-        requested_category = request.query_params.get('category', '').strip()
         selected_category = next(
             (category for category in categories if requested_category.isdigit() and category.id == int(requested_category)),
             categories.first(),
         )
         items = list(
             GradeItem.objects.filter(schedule=schedule, grade_category=selected_category)
-            .select_related('grade_category')
+            .select_related('grade_category__subject', 'module_activity', 'attendance_session')
+            .annotate(saved_score_count=Count('student_scores'))
             .order_by('grade_category_id', 'order', 'id')
         ) if selected_category else []
-        requested_item = request.query_params.get('item', '').strip()
         selected_item = next(
             (item for item in items if requested_item.isdigit() and item.id == int(requested_item)),
             items[0] if items else None,
@@ -269,6 +291,8 @@ class TeacherGradebookView(APIView):
         offset = bounded_query_int(request.query_params.get('offset'), 0)
         search = request.query_params.get('search', '').strip()
         roster_filter = request.query_params.get('filter', 'ALL').strip().upper()
+        include_metadata = request.query_params.get('metadata') != '0'
+        matrix = request.query_params.get('view') == 'matrix'
         enrollment_queryset = ScheduleStudent.objects.filter(schedule=schedule, is_active=True)
         total_count = enrollment_queryset.count()
         requested_student = request.query_params.get('student', '').strip()
@@ -281,8 +305,17 @@ class TeacherGradebookView(APIView):
                 | Q(student__username__icontains=search)
                 | Q(student__student_profile__student_number__icontains=search)
             )
-        status_counts = {key: 0 for key in ('PENDING', 'ONLINE', 'PAPER', 'EXCUSED', 'OVERRIDDEN')}
-        if selected_item:
+        status_counts = dict.fromkeys(('PENDING', 'ONLINE', 'REVIEW', 'PAPER', 'MANUAL', 'ATTENDANCE', 'EXCUSED', 'OVERRIDDEN'), 0)
+        if matrix and selected_category:
+            resolved_categories = StudentCategoryGrade.objects.filter(
+                schedule=schedule, grade_category=selected_category, student_id=OuterRef('student_id'),
+                completion_status__in=('COMPLETE', 'NOT_APPLICABLE'),
+            )
+            enrollment_queryset = enrollment_queryset.annotate(_roster_status=Case(
+                When(Exists(resolved_categories), then=Value('COMPLETE')),
+                default=Value('PENDING'), output_field=CharField(),
+            ))
+        elif selected_item:
             score_rows = StudentGradeItemScore.objects.filter(
                 grade_item=selected_item,
                 student_id=OuterRef('student_id'),
@@ -314,18 +347,25 @@ class TeacherGradebookView(APIView):
                     When(_selected_score_status=StudentGradeItemScore.Status.EXCUSED, then=Value('EXCUSED')),
                     When(_selected_score_origin=StudentGradeItemScore.Origin.OVERRIDE, then=Value('OVERRIDDEN')),
                     When(_has_paper_attempt=True, then=Value('PAPER')),
-                    When(Q(_has_online_attempt=True) | Q(_has_selected_score=True), then=Value('ONLINE')),
+                    When(_has_online_attempt=True, _has_selected_score=False, then=Value('REVIEW')),
+                    When(_has_online_attempt=True, then=Value('ONLINE')),
+                    When(_has_selected_score=True, then=Value(
+                        'ATTENDANCE' if selected_item.source_type == GradeItemSourceType.ATTENDANCE else 'MANUAL',
+                    )),
                     default=Value('PENDING'),
                     output_field=CharField(),
                 ),
             )
-            status_counts.update(grouped_counts(enrollment_queryset, '_roster_status'))
+            if include_metadata:
+                status_counts.update(grouped_counts(enrollment_queryset, '_roster_status'))
         else:
             enrollment_queryset = enrollment_queryset.annotate(
                 _roster_status=Value('PENDING', output_field=CharField()),
             )
             status_counts['PENDING'] = enrollment_queryset.count()
 
+        if matrix and roster_filter not in ('ALL', 'PENDING', 'COMPLETE'):
+            roster_filter = 'ALL'
         if roster_filter != 'ALL':
             enrollment_queryset = enrollment_queryset.filter(_roster_status=roster_filter)
         count = enrollment_queryset.count()
@@ -335,17 +375,18 @@ class TeacherGradebookView(APIView):
             )[offset:offset + limit]
         )
         page_student_ids = [row.student_id for row in page_enrollments]
-        item_ids = [item.id for item in items]
+        displayed_items = items if matrix else [selected_item] if selected_item else []
+        item_ids = [item.id for item in displayed_items]
         scores = StudentGradeItemScore.objects.filter(
             grade_item_id__in=item_ids,
             student_id__in=page_student_ids,
-        ).select_related('grade_item', 'student')
+        ).select_related('grade_item__grade_category', 'student')
         category_grades = StudentCategoryGrade.objects.filter(
             schedule=schedule,
-            grade_category__in=categories,
+            grade_category=selected_category,
             student_id__in=page_student_ids,
         ).select_related('schedule', 'subject', 'student', 'grade_category')
-        activity_ids = {item.module_activity_id for item in items if item.module_activity_id}
+        activity_ids = {item.module_activity_id for item in displayed_items if item.module_activity_id}
         attempts = ModuleActivityAttempt.objects.filter(
             activity_id__in=activity_ids,
             student_id__in=page_student_ids,
@@ -361,15 +402,29 @@ class TeacherGradebookView(APIView):
                 paper_grade_item_id__in=item_ids,
             )
         ).select_related('student').defer('question_snapshot', 'draft_answers')
-        activities = ModuleActivity.objects.filter(id__in=activity_ids).select_related('module', 'lesson')
+        activities = []
+        setup = None
+        if include_metadata:
+            activities = ModuleActivity.objects.filter(id__in=activity_ids).select_related('module', 'lesson')
+            required_category_ids = set(GradeItem.objects.filter(
+                schedule=schedule, grade_category__in=categories, is_required=True,
+            ).values_list('grade_category_id', flat=True))
+            setup = {
+                'category_weight': str(sum(category.weight for category in categories)),
+                'categories_without_required_items': [
+                    {'id': category.id, 'name': category.name}
+                    for category in categories if category.id not in required_category_ids
+                ],
+            }
         recorded_by_ids = attempts.exclude(recorded_by_id=None).values_list('recorded_by_id', flat=True)
         users = User.objects.filter(id__in=recorded_by_ids)
         context = {'request': request}
         return Response({
             'schedule': SubjectScheduleSerializer(schedule, context=context).data,
+            'period': period,
             'enrollments': ScheduleStudentSerializer(page_enrollments, many=True, context=context).data,
-            'categories': GradeCategorySerializer(categories, many=True, context=context).data,
-            'items': GradeItemSerializer(items, many=True, context=context).data,
+            'categories': GradeCategorySerializer(categories if include_metadata else [], many=True, context=context).data,
+            'items': GradeItemSerializer(items if include_metadata else [], many=True, context=context).data,
             'scores': StudentGradeItemScoreSerializer(scores, many=True, context=context).data,
             'category_grades': StudentCategoryGradeSerializer(category_grades, many=True, context=context).data,
             'modules': [],
@@ -378,6 +433,8 @@ class TeacherGradebookView(APIView):
             'attendance_sessions': [],
             'users': UserSerializer(users, many=True, context=context).data,
             'status_counts': status_counts,
+            'row_statuses': {row.student_id: row._roster_status for row in page_enrollments},
+            'setup': setup,
             'count': count,
             'total_count': total_count,
             'next': offset + limit if offset + limit < count else None,
@@ -389,9 +446,9 @@ class TeacherGradeSourceOptionsView(APIView):
     permission_classes = [IsAdminTeacher]
 
     def get(self, request):
-        schedule = get_object_or_404(
+        schedule = get_managed_schedule_or_404(
+            request.user, request.query_params.get('schedule'),
             SubjectSchedule.objects.select_related('subject'),
-            pk=request.query_params.get('schedule'),
         )
         source_type = request.query_params.get('type', 'MODULE_ACTIVITY').strip().upper()
         search = request.query_params.get('search', '').strip()
@@ -450,18 +507,44 @@ def grouped_counts(queryset, field):
     }
 
 
-def gradebook_roster_status(item, score, paper_attempt, online_attempt):
-    if not item:
-        return 'PENDING'
-    if score and score.status == StudentGradeItemScore.Status.EXCUSED:
-        return 'EXCUSED'
-    if score and score.origin == StudentGradeItemScore.Origin.OVERRIDE:
-        return 'OVERRIDDEN'
-    if paper_attempt:
-        return 'PAPER'
-    if online_attempt or score:
-        return 'ONLINE'
-    return 'PENDING'
+class GradebookReleaseView(APIView):
+    permission_classes = [IsAdminTeacher]
+
+    def get(self, request, schedule_id):
+        schedule = get_managed_schedule_or_404(request.user, schedule_id)
+        releases = GradePublication.objects.filter(schedule=schedule).order_by('-published_at', '-id')
+        return Response({
+            'publishing_enabled': settings.GRADEBOOK_PUBLISHING_ENABLED,
+            'pilot_enabled': GradeReleasePilot.objects.filter(schedule=schedule).exists(),
+            'releases': list(releases.values(
+                'id', 'period', 'revision', 'published_at', 'withdrawn_at', 'publication_note', 'withdrawal_reason',
+            )[:100]),
+        }, headers={'Cache-Control': 'no-store'})
+
+    @transaction.atomic
+    def post(self, request, schedule_id):
+        if not settings.GRADEBOOK_PUBLISHING_ENABLED:
+            raise PermissionDenied('Grade publishing is disabled.')
+        schedule = get_managed_schedule_or_404(request.user, schedule_id, SubjectSchedule.objects.select_for_update())
+        if not schedule.is_active:
+            raise serializers.ValidationError({'schedule': 'Archived classes cannot start a publishing pilot.'})
+        GradeReleasePilot.objects.get_or_create(schedule=schedule, defaults={'enabled_by': request.user})
+        return Response({'pilot_enabled': True})
+
+
+class GradebookHistoryView(APIView):
+    permission_classes = [IsAdminTeacher]
+
+    def get(self, request, schedule_id):
+        schedule = get_managed_schedule_or_404(request.user, schedule_id)
+        changes = GradeChange.objects.filter(schedule=schedule)
+        for parameter in ('item', 'student'):
+            value = request.query_params.get(parameter, '')
+            if value.isdigit():
+                changes = changes.filter(**{f'{parameter}_id': value})
+        return Response(list(changes.values(
+            'id', 'item_id', 'student_id', 'actor__username', 'action', 'before', 'after', 'created_at',
+        )[:50]), headers={'Cache-Control': 'no-store'})
 
 
 class GradePublicationViewSet(viewsets.ReadOnlyModelViewSet):
@@ -478,6 +561,12 @@ class GradePublicationViewSet(viewsets.ReadOnlyModelViewSet):
         user = self.request.user
         if user.is_admin_teacher:
             return queryset.filter(schedule__in=managed_schedules_for(user))
+        queryset = queryset.prefetch_related(None).prefetch_related(Prefetch(
+            'student_snapshots', queryset=PublishedStudentGrade.objects.filter(student=user),
+            to_attr='released_student_snapshots',
+        ))
+        if not settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
+            queryset = queryset.filter(schedule__grade_release_pilot__isnull=False)
         return queryset.filter(
             withdrawn_at__isnull=True,
             student_snapshots__student=user,
@@ -486,22 +575,45 @@ class GradePublicationViewSet(viewsets.ReadOnlyModelViewSet):
             schedule__is_active=True,
         ).distinct()
 
+    @action(detail=False, methods=['post'])
+    def preview(self, request):
+        require_teacher(request)
+        schedule, period = self.release_context(request)
+        active = GradePublication.objects.filter(schedule=schedule, period=period, withdrawn_at__isnull=True).first()
+        snapshots, revision = publication_preview(schedule, period, active)
+        current = {snapshot['student_id']: snapshot_digest(snapshot) for snapshot in snapshots}
+        previous = dict(active.student_snapshots.values_list('student_id', 'snapshot_sha256')) if active else None
+        return Response({
+            'student_count': len(snapshots), 'preview_revision': revision,
+            'active_revision': active.revision if active else None,
+            'has_unpublished_changes': previous != current,
+            'sample': snapshots[0],
+        }, headers={'Cache-Control': 'no-store'})
+
+    def release_context(self, request, *, lock=False):
+        schedule_id = request.data.get('schedule')
+        period = str(request.data.get('period', '')).strip().upper()
+        if period not in GradePublication.Period.values:
+            raise serializers.ValidationError({'period': 'Select a valid grading period.'})
+        if not str(schedule_id).isdigit():
+            raise serializers.ValidationError({'schedule': 'Select a valid class.'})
+        schedules = SubjectSchedule.objects.select_related('subject', 'school_year_semester__school_year')
+        if lock:
+            schedules = schedules.select_for_update(of=('self',))
+        schedule = get_managed_schedule_or_404(request.user, schedule_id, schedules)
+        pilot = GradeReleasePilot.objects.filter(schedule=schedule).exists()
+        if (pilot and not settings.GRADEBOOK_PUBLISHING_ENABLED) or (
+            not pilot and not settings.REAL_STUDENT_PRIVACY_ENFORCEMENT
+        ):
+            raise PermissionDenied('Grade publishing is unavailable for this class.')
+        return schedule, period
+
     @action(detail=False, methods=['post'], url_path='publish')
     @transaction.atomic
     def publish(self, request):
         if not request.user.is_admin_teacher:
             raise PermissionDenied('Only the assigned teacher or an administrator may publish grades.')
-        schedule_id = request.data.get('schedule')
-        period = str(request.data.get('period', '')).strip().upper()
-        if period not in GradePublication.Period.values:
-            raise serializers.ValidationError({'period': 'Select a valid grading period.'})
-        schedule = get_managed_schedule_or_404(
-            request.user,
-            schedule_id,
-            SubjectSchedule.objects.select_for_update().select_related(
-                'subject', 'school_year_semester__school_year',
-            ),
-        )
+        schedule, period = self.release_context(request, lock=True)
         if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT and not AdultRosterAttestation.objects.filter(
             schedule=schedule, revoked_at__isnull=True,
         ).exists():
@@ -513,11 +625,21 @@ class GradePublicationViewSet(viewsets.ReadOnlyModelViewSet):
             schedule=schedule, period=period, withdrawn_at__isnull=True,
         ).first()
         note = str(request.data.get('publication_note', '')).strip()
+        if len(note) > 450:
+            raise serializers.ValidationError({'publication_note': 'Use at most 450 characters.'})
         if active and not note:
             raise serializers.ValidationError({
                 'publication_note': 'A revision note is required when replacing a published grade.',
             })
-        snapshots = build_publication_snapshots(schedule, period)
+        if GradeReleasePilot.objects.filter(schedule=schedule).exists():
+            from .batch_scores import GradeScoreConflict
+
+            list(GradeItem.objects.filter(schedule=schedule).select_for_update().order_by('pk').values_list('pk', flat=True))
+            snapshots, revision_token = publication_preview(schedule, period, active)
+            if request.data.get('preview_revision') != revision_token:
+                raise GradeScoreConflict('The preview is missing or out of date. Preview the current grades again.')
+        else:
+            snapshots = build_publication_snapshots(schedule, period)
         revision = (
             GradePublication.objects.filter(schedule=schedule, period=period)
             .aggregate(maximum=Max('revision'))['maximum'] or 0
@@ -556,9 +678,13 @@ class GradePublicationViewSet(viewsets.ReadOnlyModelViewSet):
         if not request.user.is_admin_teacher:
             raise PermissionDenied('Only the assigned teacher or an administrator may withdraw grades.')
         reason = str(request.data.get('reason', '')).strip()
-        if not reason:
+        if not reason or len(reason) > 500:
             raise serializers.ValidationError({'reason': 'A withdrawal reason is required.'})
-        publication = self.get_queryset().select_for_update().get(pk=pk)
+        target = self.get_object()
+        SubjectSchedule.objects.select_for_update().get(pk=target.schedule_id)
+        if not settings.GRADEBOOK_PUBLISHING_ENABLED and GradeReleasePilot.objects.filter(schedule_id=target.schedule_id).exists():
+            raise PermissionDenied('Grade publishing controls are disabled.')
+        publication = GradePublication.objects.select_for_update().get(pk=target.pk)
         if publication.withdrawn_at:
             raise serializers.ValidationError({'detail': 'This publication is already withdrawn.'})
         publication.withdrawn_by = request.user
@@ -574,6 +700,12 @@ class SubjectGradingPolicyViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminTeacherOrReadOnly]
     search_fields = ('subject__code', 'subject__name', 'source_template__name')
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        original = grading_policy_values(serializer.instance)
+        policy = serializer.save()
+        record_policy_change(self.request.user, policy.subject, original, grading_policy_values(policy))
+
 
 class GradingTemplateViewSet(CachedReferenceListMixin, viewsets.ModelViewSet):
     cache_namespace = 'grading-templates'
@@ -582,13 +714,41 @@ class GradingTemplateViewSet(CachedReferenceListMixin, viewsets.ModelViewSet):
     permission_classes = [IsAdminTeacherOrReadOnly]
     search_fields = ('name', 'description')
 
+    def template_impact(self, template, subject):
+        proposed, retained = template.subject_category_plan(subject)
+        weights = {
+            period: sum(item.weight for item in proposed + retained if item.grading_period == period)
+            for period in ('PRELIM', 'MIDTERM', 'PREFINAL', 'FINAL')
+        }
+        return {
+            'created': [item.name for item in proposed if item.pk is None],
+            'updated': [item.name for item in proposed if item.pk is not None],
+            'retained': [item.name for item in retained],
+            'weights': {period: str(weight) for period, weight in weights.items()},
+            'valid': bool(proposed) and all(weight == Decimal('100') for weight in weights.values()),
+            'class_count': subject.schedules.filter(is_active=True).count(),
+        }
+
+    @action(detail=True, methods=['get'], url_path='apply-preview', permission_classes=[IsAdminTeacher])
+    def apply_preview(self, request, pk=None):
+        subject = get_object_or_404(Subject, pk=request.query_params.get('subject'))
+        return Response(self.template_impact(self.get_object(), subject))
+
     @action(detail=True, methods=['post'], url_path='apply-to-subject')
     @transaction.atomic
     def apply_to_subject(self, request, pk=None):
         template = self.get_object()
         subject_id = request.data.get('subject')
-        subject = get_object_or_404(Subject, pk=subject_id)
+        subject = get_object_or_404(Subject.objects.select_for_update(), pk=subject_id)
+        impact = self.template_impact(template, subject)
+        if not impact['valid']:
+            raise serializers.ValidationError({'template': 'Every period must total 100% after applying the template.'})
+        before = grading_policy_values(getattr(subject, 'grading_policy', None))
         categories = template.apply_to_subject(subject)
+        policy = SubjectGradingPolicy.objects.get(subject=subject)
+        record_policy_change(request.user, subject, before, {
+            **grading_policy_values(policy), 'template_id': template.pk, 'category_weights': impact['weights'],
+        })
         enrollment_count = ScheduleStudent.objects.filter(
             schedule__subject=subject,
             schedule__is_active=True,
@@ -625,6 +785,30 @@ class GradeCategoryViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminTeacherOrReadOnly]
     search_fields = ('name', 'category', 'grading_period', 'subject__code', 'subject__name')
 
+    @transaction.atomic
+    def perform_update(self, serializer):
+        category = serializer.instance
+        changes_target = any(
+            field in serializer.validated_data and serializer.validated_data[field] != getattr(category, field)
+            for field in ('subject', 'grading_period', 'category')
+        )
+        if changes_target and (category.items.exists() or category.student_grades.exists()):
+            raise serializers.ValidationError({'category': 'Move this category’s items and grade history before changing its grading context.'})
+        before = {'category_id': category.pk, 'name': category.name, 'weight': str(category.weight)}
+        category = serializer.save()
+        record_policy_change(self.request.user, category.subject, before, {
+            'category_id': category.pk, 'name': category.name, 'weight': str(category.weight),
+        })
+
+    def perform_destroy(self, category):
+        if category.items.exists() or category.student_grades.exists():
+            raise serializers.ValidationError({'category': 'Move the items and grade history before removing this category.'})
+        subject = category.subject
+        category.delete()
+        from .signals import recompute_subject_students
+
+        recompute_subject_students(subject)
+
 
 class StudentCategoryGradeViewSet(viewsets.ModelViewSet):
     serializer_class = StudentCategoryGradeSerializer
@@ -641,7 +825,7 @@ class StudentCategoryGradeViewSet(viewsets.ModelViewSet):
         if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
             return queryset.none()
 
-        return queryset.filter(student=self.request.user).filter(
+        return queryset.filter(student=self.request.user, schedule__grade_release_pilot__isnull=True).filter(
             Q(schedule__isnull=True)
             | Q(
                 schedule__students__student=self.request.user,
@@ -654,6 +838,33 @@ class StudentCategoryGradeViewSet(viewsets.ModelViewSet):
 class GradeItemViewSet(viewsets.ModelViewSet):
     serializer_class = GradeItemSerializer
     permission_classes = [IsAdminTeacherOrReadOnly]
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        self.lock_item_schedules(request.data.get('schedule'))
+        return super().create(request, *args, **kwargs)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        item = self.get_object()
+        self.lock_item_schedules(item.schedule_id, request.data.get('schedule'))
+        return super().update(request, *args, **kwargs)
+
+    def lock_item_schedules(self, *values):
+        ids = {int(value) for value in values if str(value).isdigit()}
+        if ids:
+            allowed = managed_schedules_for(self.request.user).filter(pk__in=ids).order_by().values('pk')
+            list(SubjectSchedule.objects.filter(pk__in=allowed)
+                 .select_for_update().order_by('pk').values_list('pk', flat=True))
+
+    @transaction.atomic
+    def perform_destroy(self, item):
+        if item.schedule_id:
+            schedule = get_managed_schedule_or_404(self.request.user, item.schedule_id, SubjectSchedule.objects.select_for_update())
+            if not schedule.is_active:
+                raise serializers.ValidationError({'schedule': 'Archived classes cannot be edited.'})
+            record_item_deletion(self.request.user, item)
+        item.delete()
 
     def get_queryset(self):
         queryset = GradeItem.objects.select_related(
@@ -670,6 +881,7 @@ class GradeItemViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(schedule__in=managed_schedules_for(self.request.user))
         elif not self.request.user.is_admin_teacher:
             queryset = queryset.filter(
+                schedule__grade_release_pilot__isnull=True,
                 schedule__students__student=self.request.user,
                 schedule__students__is_active=True,
                 schedule__is_active=True,
@@ -778,10 +990,9 @@ class GradeItemViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def manage_score_sheet(self, request, pk=None):
         require_teacher(request)
-        item = get_object_or_404(
-            self.get_queryset().select_for_update(of=('self',)),
-            pk=pk,
-        )
+        item = self.get_object()
+        self.lock_item_schedules(item.schedule_id)
+        item = get_object_or_404(self.get_queryset().select_for_update(of=('self',)), pk=pk, schedule_id=item.schedule_id)
         if not item.schedule_id or not item.schedule.is_active:
             raise serializers.ValidationError({
                 'schedule': 'Archived or unassigned classes cannot manage score sheets.',
@@ -791,8 +1002,8 @@ class GradeItemViewSet(viewsets.ModelViewSet):
                 'source_type': 'Only manual score sheets can be managed here.',
             })
 
-        SubjectSchedule.objects.select_for_update(of=('self',)).get(pk=item.schedule_id)
         if request.method == 'DELETE':
+            record_item_deletion(request.user, item)
             item.delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -928,7 +1139,9 @@ class GradeItemViewSet(viewsets.ModelViewSet):
                     raise serializers.ValidationError({
                         'score': 'Automatically synchronized scores cannot be removed here.',
                     })
+                before = score_values(existing)
                 existing.delete()
+                score_change(request.user, item, student_id, 'CLEAR', before, {}).save()
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         validated = validate_score_sheet_mark(item, request.data)
@@ -943,6 +1156,7 @@ class GradeItemViewSet(viewsets.ModelViewSet):
             ),
             'remarks': validated['remarks'],
         }
+        before = score_values(existing)
         if existing:
             for field, value in defaults.items():
                 setattr(existing, field, value)
@@ -954,14 +1168,78 @@ class GradeItemViewSet(viewsets.ModelViewSet):
                 student_id=student_id,
                 **defaults,
             )
+        after = score_values(score)
+        if before != after:
+            score_change(request.user, item, student_id, 'MARK', before, after).save()
         return Response(StudentGradeItemScoreSerializer(score).data)
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def resync(self, request, pk=None):
         from .source_sync import sync_grade_item
 
         item = self.get_object()
+        schedule = get_managed_schedule_or_404(request.user, item.schedule_id, SubjectSchedule.objects.select_for_update())
+        if not schedule.is_active:
+            raise serializers.ValidationError({'schedule': 'Archived classes cannot be edited.'})
         return Response({'synchronized_scores': sync_grade_item(item)})
+
+    @action(detail=True, methods=['get'], url_path='next-paper-student')
+    def next_paper_student(self, request, pk=None):
+        require_teacher(request)
+        item = self.get_object()
+        if not item.schedule_id or not item.schedule.is_active or not item.module_activity_id:
+            return Response({'student': None})
+        candidates = ScheduleStudent.objects.filter(schedule=item.schedule, is_active=True)
+        current_id = request.query_params.get('after', '')
+        current = candidates.filter(student_id=current_id).select_related('student').first() if current_id.isdigit() else None
+        submitted = ModuleActivityAttempt.objects.filter(
+            activity_id=item.module_activity_id, student_id=OuterRef('student_id'), status='SUBMITTED',
+        ).filter(Q(paper_grade_item=item, submission_method='PAPER') | Q(
+            schedule=item.schedule, context_type='CLASS', submission_method='ONLINE',
+        ))
+        scored = StudentGradeItemScore.objects.filter(grade_item=item, student_id=OuterRef('student_id'))
+        candidates = candidates.filter(~Exists(submitted), ~Exists(scored)).select_related('student')
+        fields = ('student__last_name', 'student__first_name', 'student__username')
+        candidates = candidates.order_by(*fields, 'pk')
+        if current:
+            later = (
+                Q(student__last_name__gt=current.student.last_name)
+                | Q(student__last_name=current.student.last_name, student__first_name__gt=current.student.first_name)
+                | Q(student__last_name=current.student.last_name, student__first_name=current.student.first_name,
+                    student__username__gt=current.student.username)
+            )
+            enrollment = candidates.filter(later).first() or candidates.first()
+        else:
+            enrollment = candidates.first()
+        if not enrollment:
+            return Response({'student': None})
+        student = enrollment.student
+        return Response({'student': student.pk, 'name': student.get_full_name() or student.username})
+
+
+def record_item_deletion(actor, item):
+    GradeChange.objects.create(
+        schedule_id=item.schedule_id, actor=actor, item_id=item.id, action='DELETE_ITEM',
+        before={'title': item.title, 'points_possible': str(item.points_possible), 'score_count': item.student_scores.count()},
+    )
+
+
+def grading_policy_values(policy):
+    if policy is None:
+        return {}
+    return {field: str(getattr(policy, field)) for field in (
+        'transmutation_base', 'transmutation_scale',
+        'prelim_weight', 'midterm_weight', 'prefinal_weight', 'final_weight',
+    )}
+
+
+def record_policy_change(actor, subject, before, after):
+    if before != after:
+        GradeChange.objects.bulk_create([
+            GradeChange(schedule_id=schedule, actor=actor, action='GRADING_POLICY', before=before, after=after)
+            for schedule in subject.schedules.values_list('id', flat=True)
+        ], batch_size=500)
 
 
 def require_teacher(request):
@@ -1136,6 +1414,8 @@ def validate_score_sheet_records(item, records, enrollments):
 def validate_score_sheet_mark(item, record):
     row_status = str(record.get('status') or StudentGradeItemScore.Status.GRADED).upper()
     remarks = str(record.get('remarks') or '').strip()
+    if len(remarks) > 160:
+        raise serializers.ValidationError({'remarks': 'Use at most 160 characters.'})
     if row_status not in StudentGradeItemScore.Status.values:
         raise serializers.ValidationError({'status': 'Status must be graded or excused.'})
     if row_status == StudentGradeItemScore.Status.EXCUSED:
@@ -1146,13 +1426,10 @@ def validate_score_sheet_mark(item, record):
         value = record.get('raw_score')
         if value in (None, ''):
             raise serializers.ValidationError({'raw_score': 'Enter a score or explicitly skip as zero.'})
-        score_field = serializers.DecimalField(
-            max_digits=7,
-            decimal_places=2,
-            min_value=Decimal('0'),
-            max_value=item.points_possible,
-        )
-        raw_score = score_field.run_validation(value)
+        try:
+            raw_score = validate_grade_score(value, item.points_possible)
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError({'raw_score': error.detail}) from error
     return {'raw_score': raw_score, 'remarks': remarks, 'status': row_status}
 
 
@@ -1283,6 +1560,51 @@ class StudentGradeItemScoreViewSet(viewsets.ModelViewSet):
     serializer_class = StudentGradeItemScoreSerializer
     permission_classes = [IsAdminTeacherOrReadOnly]
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        item = serializer.validated_data['grade_item']
+        student = serializer.validated_data['student']
+        item, student = self.editable_item(item.pk, student.pk)
+        if item.source_type != GradeItemSourceType.MANUAL:
+            raise serializers.ValidationError({'grade_item': 'Use the source workflow to record this score.'})
+        if StudentGradeItemScore.objects.filter(grade_item=item, student=student).exists():
+            raise serializers.ValidationError({'student': 'This student already has a score for the item.'})
+        if serializer.validated_data.get('status', StudentGradeItemScore.Status.GRADED) == StudentGradeItemScore.Status.GRADED:
+            validate_grade_score(serializer.validated_data.get('raw_score'), item.points_possible)
+        score = serializer.save(grade_item=item, student=student)
+        score_change(self.request.user, item, student.pk, 'MARK', {}, score_values(score)).save()
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        original = serializer.instance
+        item = serializer.validated_data.get('grade_item', original.grade_item)
+        student = serializer.validated_data.get('student', original.student)
+        allowed = managed_schedules_for(self.request.user).filter(pk__in=(item.schedule_id, original.grade_item.schedule_id)).order_by().values('pk')
+        list(SubjectSchedule.objects.filter(pk__in=allowed).select_for_update().order_by('pk').values_list('pk', flat=True))
+        self.editable_item(original.grade_item_id, original.student_id)
+        item, student = self.editable_item(item.pk, student.pk)
+        score = get_object_or_404(StudentGradeItemScore.objects.select_for_update(), pk=original.pk)
+        if score.origin != StudentGradeItemScore.Origin.MANUAL or item.source_type != GradeItemSourceType.MANUAL:
+            raise serializers.ValidationError({'grade_item': 'Use the source workflow or the override actions.'})
+        before = score_values(score)
+        if serializer.validated_data.get('status', score.status) == StudentGradeItemScore.Status.GRADED:
+            validate_grade_score(serializer.validated_data.get('raw_score', score.raw_score), item.points_possible)
+        serializer.instance = score
+        updated = serializer.save(grade_item=item, student=student)
+        after = score_values(updated)
+        if before != after:
+            score_change(self.request.user, item, student.pk, 'MARK', before, after).save()
+
+    @transaction.atomic
+    def perform_destroy(self, score):
+        item, student = self.editable_item(score.grade_item_id, score.student_id)
+        score = StudentGradeItemScore.objects.select_for_update().get(pk=score.pk)
+        if score.origin != StudentGradeItemScore.Origin.MANUAL:
+            raise serializers.ValidationError({'detail': 'Use the override actions to clear this score.'})
+        before = score_values(score)
+        score.delete()
+        score_change(self.request.user, item, student.pk, 'CLEAR', before, {}).save()
+
     def get_queryset(self):
         queryset = StudentGradeItemScore.objects.select_related(
             'grade_item',
@@ -1300,7 +1622,7 @@ class StudentGradeItemScoreViewSet(viewsets.ModelViewSet):
         if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
             return queryset.none()
 
-        return queryset.filter(student=self.request.user).filter(
+        return queryset.filter(student=self.request.user, grade_item__schedule__grade_release_pilot__isnull=True).filter(
             Q(grade_item__schedule__isnull=True)
             | Q(
                 grade_item__schedule__students__student=self.request.user,
@@ -1309,19 +1631,33 @@ class StudentGradeItemScoreViewSet(viewsets.ModelViewSet):
             ),
         ).distinct()
 
-    @action(detail=False, methods=['post'])
-    def excuse(self, request):
-        item = get_object_or_404(GradeItem, pk=request.data.get('grade_item'))
-        student_id = request.data.get('student')
-        reason = str(request.data.get('reason', '')).strip()
-        if not reason:
-            return Response({'reason': ['An excuse reason is required.']}, status=400)
-        from accounts.models import User
-
-        student = get_object_or_404(User, pk=student_id)
+    def editable_item(self, item_id, student_id):
         from .serializers import validate_schedule_student
 
-        validate_schedule_student(item.schedule, student)
+        item = get_object_or_404(GradeItem, pk=item_id)
+        if not item.schedule_id:
+            raise serializers.ValidationError({'grade_item': 'Assign the item to a class before recording scores.'})
+        schedule = get_managed_schedule_or_404(self.request.user, item.schedule_id, SubjectSchedule.objects.select_for_update())
+        student = get_object_or_404(User, pk=student_id)
+        validate_schedule_student(schedule, student)
+        return get_object_or_404(GradeItem.objects.select_for_update(of=('self',)).order_by(), pk=item.pk, schedule=schedule), student
+
+    def locked_score(self):
+        score = self.get_object()
+        self.editable_item(score.grade_item_id, score.student_id)
+        return get_object_or_404(self.get_queryset().select_for_update(of=('self',)), pk=score.pk)
+
+    @action(detail=False, methods=['post'])
+    @transaction.atomic
+    def excuse(self, request):
+        try:
+            item_id = int(request.data.get('grade_item'))
+            student_id = int(request.data.get('student'))
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({'detail': 'Select a valid item and student.'})
+        item, student = self.editable_item(item_id, student_id)
+        reason = validate_score_reason(request.data.get('reason'))
+        before = score_values(StudentGradeItemScore.objects.filter(grade_item=item, student=student).first())
         score, _ = StudentGradeItemScore.objects.update_or_create(
             grade_item=item,
             student=student,
@@ -1333,44 +1669,41 @@ class StudentGradeItemScoreViewSet(viewsets.ModelViewSet):
                 'remarks': reason,
             },
         )
+        score_change(request.user, item, student.id, 'EXCUSE', before, score_values(score)).save()
         return Response(self.get_serializer(score).data)
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def override(self, request, pk=None):
-        score = self.get_object()
-        reason = str(request.data.get('reason', '')).strip()
-        raw_score = request.data.get('raw_score')
-        if not reason:
-            return Response({'reason': ['An override reason is required.']}, status=400)
-        serializer = self.get_serializer(
-            score,
-            data={'raw_score': raw_score, 'status': 'GRADED'},
-            partial=True,
-        )
-        # Override is an explicit privileged transition, so bypass the ordinary automatic-score guard.
-        if score.origin == StudentGradeItemScore.Origin.AUTOMATIC:
-            score.origin = StudentGradeItemScore.Origin.MANUAL
-        serializer.is_valid(raise_exception=True)
+        score = self.locked_score()
+        before = score_values(score)
         score.origin = StudentGradeItemScore.Origin.OVERRIDE
-        score.override_reason = reason
-        score.raw_score = serializer.validated_data['raw_score']
+        score.override_reason = validate_score_reason(request.data.get('reason'), maximum=240)
+        score.raw_score = validate_grade_score(request.data.get('raw_score'), score.grade_item.points_possible)
         score.status = StudentGradeItemScore.Status.GRADED
         score.save()
+        score_change(request.user, score.grade_item, score.student_id, 'OVERRIDE', before, score_values(score)).save()
         return Response(self.get_serializer(score).data)
 
     @action(detail=True, methods=['post'], url_path='clear-override')
+    @transaction.atomic
     def clear_override(self, request, pk=None):
-        score = self.get_object()
+        from .services import recompute_student_category_from_items
+        from .source_sync import sync_grade_items_for_students
+
+        score = self.locked_score()
         if score.origin != StudentGradeItemScore.Origin.OVERRIDE:
             return Response({'detail': 'This score is not overridden.'}, status=400)
         item = score.grade_item
         student = score.student
+        before = score_values(score)
         score.delete()
-        from .source_sync import sync_grade_item
-
-        sync_grade_item(item)
-        refreshed = StudentGradeItemScore.objects.filter(grade_item=item, student=student).first()
-        return Response(self.get_serializer(refreshed).data if refreshed else {'detail': 'Score is pending.'})
+        if item.source_type != GradeItemSourceType.MANUAL:
+            sync_grade_items_for_students(GradeItem.objects.filter(pk=item.pk), [student.pk])
+            recompute_student_category_from_items(student, item.grade_category, item.schedule)
+        restored = StudentGradeItemScore.objects.filter(grade_item=item, student=student).first()
+        score_change(request.user, item, student.id, 'CLEAR_OVERRIDE', before, score_values(restored)).save()
+        return Response(self.get_serializer(restored).data if restored else {'detail': 'Score is pending.'})
 
     @action(detail=False, methods=['post'], url_path='batch')
     def batch(self, request):
@@ -1392,7 +1725,7 @@ class PeriodGradeViewSet(viewsets.ModelViewSet):
         if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
             return queryset.none()
 
-        return queryset.filter(student=self.request.user).filter(
+        return queryset.filter(student=self.request.user, schedule__grade_release_pilot__isnull=True).filter(
             Q(schedule__isnull=True)
             | Q(
                 schedule__students__student=self.request.user,
@@ -1429,7 +1762,7 @@ class FinalGradeViewSet(viewsets.ModelViewSet):
         if settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
             return queryset.none()
 
-        return queryset.filter(student=self.request.user).filter(
+        return queryset.filter(student=self.request.user, schedule__grade_release_pilot__isnull=True).filter(
             Q(schedule__isnull=True)
             | Q(
                 schedule__students__student=self.request.user,

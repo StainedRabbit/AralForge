@@ -202,10 +202,15 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
         view = request.query_params.get('view', '').strip().lower()
         if view not in {'', 'directory', 'grades'}:
             raise serializers.ValidationError({'view': 'Use directory or grades.'})
-        if include_search_fields and not request.user.is_admin_teacher:
-            raise PermissionDenied('Only teachers and administrators can prepare roster search.')
+        teacher_view = request.user.is_admin_teacher
+        if not teacher_view and (include_search_fields or view == 'grades'):
+            raise PermissionDenied('Only teachers and administrators can view grading rosters and roster search fields.')
         queryset = self.filtered_roster(schedule, request)
-        totals = schedule.students.aggregate(
+        all_enrollments = schedule.students.all()
+        if not teacher_view:
+            queryset = queryset.filter(student=request.user)
+            all_enrollments = all_enrollments.filter(student=request.user)
+        totals = all_enrollments.aggregate(
             total=Count('id'), active=Count('id', filter=Q(is_active=True)),
         )
         total_count = totals['total']
@@ -214,7 +219,7 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
         limit = bounded_int(request.query_params.get('limit'), default=50, maximum=100)
         offset = bounded_int(request.query_params.get('offset'), default=0)
         enrollments = list(queryset[offset:offset + limit])
-        summaries = grade_summaries(schedule, enrollments) if view != 'directory' else {}
+        summaries = grade_summaries(schedule, enrollments) if teacher_view and view != 'directory' else {}
         results = []
         for enrollment in enrollments:
             if view == 'grades':
@@ -223,7 +228,7 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
                 continue
             item = ScheduleStudentSerializer(enrollment).data
             item['email'] = enrollment.student.email
-            if view != 'directory':
+            if teacher_view and view != 'directory':
                 item['grade_summary'] = summaries.get(enrollment.student_id, {})
             if include_search_fields:
                 student = enrollment.student
@@ -276,9 +281,15 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
         from .grade_export import detailed_grades_csv
         schedule = get_object_or_404(self.get_base_queryset(), pk=pk)
         self.check_object_permissions(request, schedule)
-        return detailed_grades_csv(schedule, self.filtered_roster(schedule, request))
+        enrollments = self.filtered_roster(schedule, request)
+        student = request.query_params.get('student', '')
+        if student:
+            if not student.isdigit():
+                raise serializers.ValidationError({'student': 'Select a valid student.'})
+            enrollments = enrollments.filter(student_id=student)
+        return detailed_grades_csv(schedule, enrollments)
 
-    @action(detail=True, methods=['get'], url_path='workspace')
+    @action(detail=True, methods=['get'], url_path='workspace', permission_classes=[IsAdminTeacher])
     def workspace(self, request, pk=None):
         schedule = self.get_object()
         section = request.query_params.get('section', '').strip().lower()
@@ -298,7 +309,7 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
         from grades.serializers import (
             FinalGradeSerializer, GradeCategorySerializer, GradeItemSerializer,
             PeriodGradeSerializer, StudentCategoryGradeSerializer,
-            StudentGradeItemScoreSerializer,
+            StudentGradeItemScoreSerializer, SubjectGradingPolicySerializer,
         )
 
         context = {'request': request}
@@ -376,7 +387,15 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
                 'view': 'Use take or history for attendance, or setup or sheets for scores.',
             })
 
-        enrollments = list(schedule.students.select_related(
+        roster = schedule.students.all()
+        student = request.query_params.get('student')
+        if section == 'grades' and student:
+            if not student.isdigit():
+                raise serializers.ValidationError({'student': 'Select a valid student.'})
+            roster = roster.filter(student_id=student)
+            if not roster.exists():
+                raise serializers.ValidationError({'student': 'This student is not enrolled in the class.'})
+        enrollments = list(roster.select_related(
             'student', 'student__student_profile', 'schedule__subject',
             'schedule__school_year_semester__school_year',
         ).order_by('student__last_name', 'student__first_name', 'student__username'))
@@ -427,6 +446,7 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
             return Response(payload)
 
         payload.update({
+            'grade_policy': SubjectGradingPolicySerializer(getattr(schedule.subject, 'grading_policy', None)).data,
             'grade_item_scores': StudentGradeItemScoreSerializer(
                 StudentGradeItemScore.objects.filter(
                     grade_item__schedule=schedule, student_id__in=student_ids,

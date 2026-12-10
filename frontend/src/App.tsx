@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { createBrowserRouter, Route, RouterProvider, Routes } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { activateSession, ApiError, invalidateActiveSession, logoutSession, refreshToken, subscribeToSignOut } from './api'
 import type { Session } from './api'
@@ -13,7 +13,13 @@ import './App.css'
 const AuthenticatedApp = lazy(() => import('./app/AuthenticatedApp').then(module => ({ default: module.AuthenticatedApp })))
 const LoginPage = lazy(() => import('./pages/LoginPage').then(module => ({ default: module.LoginPage })))
 
+const router = createBrowserRouter([{ path: '*', element: <AppContent /> }])
+
 function App() {
+  return <RouterProvider router={router} />
+}
+
+function AppContent() {
   const queryClient = useQueryClient()
   const [session, setSession] = useState<Session | null>(() => loadSession())
   const [sessionReady, setSessionReady] = useState(false)
@@ -160,7 +166,7 @@ function App() {
   }, [cancelLogout, logoutConfirmationOpen])
 
   return (
-    <BrowserRouter>
+    <>
       <EssentialStorageNotice />
       <Suspense fallback={<main className="app-main"><Page><SkeletonList count={4} /></Page></main>}>
         <Routes>
@@ -192,7 +198,7 @@ function App() {
           </div>
         </div>
       </div> : null}
-    </BrowserRouter>
+    </>
   )
 }
 

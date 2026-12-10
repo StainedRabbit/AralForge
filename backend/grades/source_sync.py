@@ -175,6 +175,7 @@ def _sync_interactive_activity_item(item, *, recompute):
 def sync_grade_item(item, *, recompute=True):
     if item.source_type == GradeItemSourceType.MANUAL or not item.schedule_id:
         return 0
+    GradeItem.objects.select_for_update().only('pk').get(pk=item.pk)
 
     if item.source_type == GradeItemSourceType.MODULE_ACTIVITY and item.module_activity_id:
         changed = _sync_interactive_activity_item(item, recompute=recompute)
@@ -229,7 +230,7 @@ def sync_grade_items_for_students(queryset, student_ids):
     student_model = StudentGradeItemScore._meta.get_field('student').remote_field.model
     students = list(student_model.objects.filter(id__in=student_ids))
     changed = 0
-    for item in queryset.select_related('schedule', 'module_activity', 'attendance_session'):
+    for item in queryset.select_related('schedule', 'module_activity', 'attendance_session').select_for_update(of=('self',)).order_by('pk'):
         existing = {
             score.student_id: score
             for score in StudentGradeItemScore.objects.filter(
@@ -255,6 +256,7 @@ def sync_grade_items_for_students(queryset, student_ids):
                 current.origin = StudentGradeItemScore.Origin.AUTOMATIC
                 current.override_reason = ''
                 current.remarks = 'Synchronized from linked work.'
+                current.computed_at = timezone.now()
                 updates.append(current)
             else:
                 creates.append(StudentGradeItemScore(
@@ -273,13 +275,14 @@ def sync_grade_items_for_students(queryset, student_ids):
         if updates:
             StudentGradeItemScore.objects.bulk_update(
                 updates,
-                ('raw_score', 'status', 'origin', 'override_reason', 'remarks'),
+                ('raw_score', 'status', 'origin', 'override_reason', 'remarks', 'computed_at'),
                 batch_size=500,
             )
         changed += len(delete_ids) + len(creates) + len(updates)
     return changed
 
 
+@transaction.atomic
 def sync_activity_attempt_target(attempt):
     """Synchronize only the class item and student affected by an attempt."""
     if not attempt.schedule_id:
@@ -288,7 +291,7 @@ def sync_activity_attempt_target(attempt):
         source_type=GradeItemSourceType.MODULE_ACTIVITY,
         module_activity_id=attempt.activity_id,
         schedule_id=attempt.schedule_id,
-    ).select_related('schedule', 'module_activity', 'attendance_session')
+    ).select_related('schedule', 'module_activity', 'attendance_session').select_for_update(of=('self',)).order_by('pk')
     if attempt.submission_method == 'PAPER' and attempt.paper_grade_item_id:
         items = items.filter(pk=attempt.paper_grade_item_id)
 

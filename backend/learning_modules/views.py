@@ -2111,6 +2111,9 @@ class ModuleActivityAttemptViewSet(viewsets.ModelViewSet):
         entry = PaperActivityScoreBatchSerializer(data=request.data)
         entry.is_valid(raise_exception=True)
         item = entry.validated_data['grade_item']
+        from subjects.access import get_managed_schedule_or_404
+
+        get_managed_schedule_or_404(request.user, item.schedule_id)
         activity = entry.validated_data['activity']
         attempts = []
         created_count = 0
@@ -2181,7 +2184,7 @@ class ModuleActivityAttemptViewSet(viewsets.ModelViewSet):
         if not request.user.is_admin_teacher:
             raise PermissionDenied('Only teachers can correct paper scores.')
 
-        attempt = self.get_object()
+        attempt = self.get_locked_attempt()
         if (
             attempt.submission_method != ModuleActivityAttempt.SubmissionMethod.PAPER
             or not attempt.paper_grade_item_id

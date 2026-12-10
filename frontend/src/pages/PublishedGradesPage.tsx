@@ -1,5 +1,7 @@
-import { EmptyState, Page, PageHeader, SectionHeading } from '../components/ui'
+import { SectionHeading } from '../components/ui'
+import type { SubjectSchedule } from '../types'
 import { displayScore, formatDateTime } from '../utils/format'
+import { gradePublicationPeriodLabel } from '../utils/grades'
 
 export type PublishedGradeSnapshot = {
   student_id: number
@@ -20,22 +22,25 @@ export type GradePublicationRecord = {
   student_snapshots: Array<{ id: number; snapshot: PublishedGradeSnapshot; snapshot_sha256: string }>
 }
 
-export function PublishedGradesPage({ publications }: { publications: GradePublicationRecord[] }) {
-  return <Page>
-    <PageHeader
-      eyebrow="Official releases"
-      title="Published grades"
-      description="Only grade snapshots explicitly released by your teacher appear here. Working gradebook calculations remain private."
-    />
-    {!publications.length ? <section className="section-block">
-      <EmptyState icon="grade" title="No grades published" message="Your teacher has not published a grade summary yet." />
-    </section> : publications.map(publication => {
+export function PublishedGradesSection({ publications, schedules }: {
+  publications: GradePublicationRecord[]
+  schedules: SubjectSchedule[]
+}) {
+  const released = new Set(publications.map((publication) => publication.student_snapshots[0]?.snapshot.schedule.id))
+  return <>
+    {schedules.filter((schedule) => !released.has(schedule.id)).map((schedule) => (
+      <section className="section-block student-class-grades" key={schedule.id}>
+        <SectionHeading title={`${schedule.subject_code} — ${schedule.subject_name}`} subtitle={`${schedule.section} · ${schedule.term_name}`} />
+        <p>Awaiting publication. Your grades will appear here when your teacher releases them.</p>
+      </section>
+    ))}
+    {publications.map(publication => {
       const snapshot = publication.student_snapshots[0]?.snapshot
       if (!snapshot) return null
       const overall = publication.period === 'OVERALL'
       return <section className="section-block student-class-grades" key={publication.id}>
         <SectionHeading
-          subtitle={`${snapshot.schedule.section || 'No section'} · ${snapshot.schedule.term_name} · ${publication.period} revision ${publication.revision}`}
+          subtitle={`${snapshot.schedule.section || 'No section'} · ${snapshot.schedule.term_name} · ${gradePublicationPeriodLabel(publication.period)} · Revision ${publication.revision}`}
           title={`${snapshot.schedule.subject_code} — ${snapshot.schedule.subject_name}`}
         />
         <p className="grade-remarks">
@@ -49,7 +54,9 @@ export function PublishedGradesPage({ publications }: { publications: GradePubli
             <GradeValue label="Prefinal" value={snapshot.summary.prefinal_grade} />
             <GradeValue label="Final period" value={snapshot.summary.final_period_grade} />
             <GradeValue label="Overall" value={snapshot.summary.final_grade} />
-          </> : <GradeValue label={publication.period} value={snapshot.summary.raw_score} />}
+        </> : snapshot.summary.completion_status === 'NOT_APPLICABLE'
+          ? <div className="grade-summary-item"><span>{gradePublicationPeriodLabel(publication.period)}</span><strong>Not applicable</strong></div>
+          : <GradeValue label={gradePublicationPeriodLabel(publication.period)} value={snapshot.summary.raw_score} />}
         </div>
         {snapshot.categories.length ? <div className="grade-breakdown">
           {snapshot.categories.map(category => <article className="grade-row" key={category.id}>
@@ -62,7 +69,7 @@ export function PublishedGradesPage({ publications }: { publications: GradePubli
         </tbody></table></div> : null}
       </section>
     })}
-  </Page>
+  </>
 }
 
 function GradeValue({ label, value }: { label: string; value: string | null | undefined }) {

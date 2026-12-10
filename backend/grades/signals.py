@@ -1,5 +1,7 @@
 from django.db.models.signals import post_delete, post_save, pre_delete
+from django.db import transaction
 from django.dispatch import receiver
+from django.utils import timezone
 
 from attendance.models import AttendanceRecord, AttendanceSession
 from learning_modules.models import (
@@ -116,6 +118,22 @@ def _items_for_source(source_type, field, source_id):
     return GradeItem.objects.filter(source_type=source_type, **{field: source_id})
 
 
+def sync_student_source(items, student_id):
+    from .services import recompute_student_categories_bulk
+    from .source_sync import sync_grade_items_for_students
+
+    schedules = ScheduleStudent.objects.filter(student_id=student_id, is_active=True, schedule__is_active=True).values('schedule_id')
+    items = items.filter(schedule_id__in=schedules)
+    affected = {
+        (student_id, category_id, schedule_id)
+        for category_id, schedule_id in items.values_list('grade_category_id', 'schedule_id')
+    }
+    if affected:
+        with transaction.atomic():
+            sync_grade_items_for_students(items, [student_id])
+            recompute_student_categories_bulk(affected)
+
+
 @receiver(post_save, sender=ModuleActivityAttempt)
 @receiver(post_delete, sender=ModuleActivityAttempt)
 def sync_interactive_activity_scores(sender, instance, update_fields=None, **kwargs):
@@ -130,13 +148,13 @@ def sync_interactive_activity_scores(sender, instance, update_fields=None, **kwa
 @receiver(post_save, sender=ModuleActivitySubmission)
 @receiver(post_delete, sender=ModuleActivitySubmission)
 def sync_manual_activity_scores(sender, instance, **kwargs):
-    sync_items(_items_for_source(GradeItemSourceType.MODULE_ACTIVITY, 'module_activity_id', instance.activity_id))
+    sync_student_source(_items_for_source(GradeItemSourceType.MODULE_ACTIVITY, 'module_activity_id', instance.activity_id), instance.student_id)
 
 
 @receiver(post_save, sender=AttendanceRecord)
 @receiver(post_delete, sender=AttendanceRecord)
 def sync_attendance_scores(sender, instance, **kwargs):
-    sync_items(_items_for_source(GradeItemSourceType.ATTENDANCE, 'attendance_session_id', instance.session_id))
+    sync_student_source(_items_for_source(GradeItemSourceType.ATTENDANCE, 'attendance_session_id', instance.session_id), instance.student_id)
 
 
 SOURCE_MODELS = {
@@ -154,18 +172,16 @@ def sync_source_metadata(sender, instance, update_fields=None, **kwargs):
     source_type, field = SOURCE_MODELS[sender]
     items = _items_for_source(source_type, field, instance.pk)
     title = str(getattr(instance, 'title', '') or getattr(instance, 'date', ''))
-    items.update(title=title, points_possible=instance.points_possible)
+    items.update(title=title, points_possible=instance.points_possible, updated_at=timezone.now())
     items = _items_for_source(source_type, field, instance.pk)
     sync_items(items)
-    from .services import recompute_student_category_from_items
+    from .services import recompute_student_categories_bulk
 
     for item in items.select_related('schedule', 'grade_category'):
         if not item.schedule_id:
             continue
-        for enrollment in item.schedule.students.filter(is_active=True).select_related('student'):
-            recompute_student_category_from_items(
-                enrollment.student, item.grade_category, item.schedule
-            )
+        student_ids = item.schedule.students.filter(is_active=True).values_list('student_id', flat=True)
+        recompute_student_categories_bulk({(student_id, item.grade_category_id, item.schedule_id) for student_id in student_ids})
 
 
 @receiver(pre_delete, sender=ModuleActivity)

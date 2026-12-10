@@ -287,6 +287,7 @@ ROSTER_IMPORT_QUEUE_TIMEOUT_SECONDS = int(os.getenv('ROSTER_IMPORT_QUEUE_TIMEOUT
 # Advanced real-student privacy workflows remain installed for a future approved
 # rollout, but are deliberately dormant in the current application.
 ADVANCED_PRIVACY_FEATURES = env_bool('ADVANCED_PRIVACY_FEATURES', default=False)
+GRADEBOOK_PUBLISHING_ENABLED = env_bool('GRADEBOOK_PUBLISHING_ENABLED', default=False)
 REAL_STUDENT_PRIVACY_ENFORCEMENT = ADVANCED_PRIVACY_FEATURES and env_bool(
     'REAL_STUDENT_PRIVACY_ENFORCEMENT',
     default=False,

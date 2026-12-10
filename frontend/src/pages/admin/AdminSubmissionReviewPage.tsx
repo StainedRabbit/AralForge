@@ -137,7 +137,7 @@ export function AdminSubmissionReviewPage({ api }: { api: AuthedRequest }) {
           </form>
 
           {submission.linked_grade_items.length ? (
-            <div className="submission-gradebook-links"><span>Linked classes</span>{submission.linked_grade_items.map((item) => <Link key={item.id} to={`/admin/gradebook?schedule=${item.schedule_id}&category=${item.grade_category_id}&item=${item.id}`}>{item.subject_code} · {item.section || 'No section'} · {periodLabel(item.grading_period)}</Link>)}</div>
+            <div className="submission-gradebook-links"><span>Linked classes</span>{submission.linked_grade_items.map((item) => <Link key={item.id} to={`/admin/gradebook?schedule=${item.schedule_id}&period=${item.grading_period}&category=${item.grade_category_id}&item=${item.id}`}>{item.subject_code} · {item.section || 'No section'} · {periodLabel(item.grading_period)}</Link>)}</div>
           ) : null}
         </aside>
       </div>

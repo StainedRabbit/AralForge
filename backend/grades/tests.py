@@ -505,6 +505,99 @@ class ClassScopedGradeTests(APITestCase):
             origin=StudentGradeItemScore.Origin.AUTOMATIC,
         ).exists())
 
+    def test_batch_rejects_stale_revisions_invalid_decimals_and_inactive_students(self):
+        from .models import GradeChange
+
+        item = GradeItem.objects.create(
+            schedule=self.schedule_a, grade_category=self.category, title='Conflicting mark', points_possible=20,
+        )
+        self.client.force_authenticate(self.teacher)
+        url = '/api/grades/item-scores/batch/'
+        change = {'grade_item': item.pk, 'student': self.student.pk, 'item_revision': item.updated_at.isoformat()}
+        for invalid in ('NaN', 'Infinity', '5.123'):
+            result = self.client.post(url, {'changes': [{**change, 'raw_score': invalid}]}, format='json')
+            self.assertEqual(result.status_code, 400, result.data)
+        saved = self.client.post(url, {'changes': [{**change, 'raw_score': '0', 'score_revision': None}]}, format='json')
+        self.assertEqual(saved.status_code, 200, saved.data)
+        stale = self.client.post(url, {'changes': [{**change, 'raw_score': '5', 'score_revision': None}]}, format='json')
+        self.assertEqual(stale.status_code, 409, stale.data)
+        self.assertEqual(StudentGradeItemScore.objects.get(grade_item=item, student=self.student).raw_score, 0)
+        self.assertEqual(GradeChange.objects.get(item_id=item.pk).after['score'], '0.00')
+        ScheduleStudent.objects.filter(schedule=self.schedule_a, student=self.student).update(is_active=False)
+        inactive = self.client.post(url, {'changes': [{**change, 'raw_score': '5'}]}, format='json')
+        self.assertEqual(inactive.status_code, 400, inactive.data)
+
+    def test_zero_applicable_weight_has_the_same_result_on_single_and_bulk_recompute(self):
+        from .services import recompute_student_categories_bulk
+
+        zero = GradeCategory.objects.create(
+            subject=self.schedule_a.subject, grading_period=self.category.grading_period,
+            category=GradeCategoryChoices.ACTIVITY, name='Practice', weight=0,
+        )
+        optional_weight = GradeItem.objects.create(schedule=self.schedule_a, grade_category=zero, title='Practice', points_possible=10)
+        weighted = GradeItem.objects.create(schedule=self.schedule_a, grade_category=self.category, title='Test', points_possible=10)
+        self.category.weight = 100
+        self.category.save()
+        StudentGradeItemScore.objects.create(grade_item=weighted, student=self.student, status='EXCUSED', remarks='Approved')
+        StudentGradeItemScore.objects.create(grade_item=optional_weight, student=self.student, raw_score=Decimal('8.00'))
+        grades = PeriodGrade.objects.filter(schedule=self.schedule_a, student=self.student, grading_period=self.category.grading_period)
+        self.assertEqual(grades.get().completion_status, 'NOT_APPLICABLE')
+        recompute_student_categories_bulk({(self.student.pk, zero.pk, self.schedule_a.pk)})
+        self.assertEqual(grades.get().completion_status, 'NOT_APPLICABLE')
+
+    @skipUnless(settings.GRADEBOOK_PUBLISHING_ENABLED, 'Grade publishing pilot is disabled.')
+    def test_class_pilot_hides_drafts_and_rejects_stale_release_previews(self):
+        category = self.category
+        category.weight = 100
+        category.save()
+        item = GradeItem.objects.create(schedule=self.schedule_a, grade_category=category, title='Pilot mark', points_possible=10)
+        score = StudentGradeItemScore.objects.create(grade_item=item, student=self.student, raw_score=Decimal('7.00'))
+        self.client.force_authenticate(self.teacher)
+        pilot = self.client.post(f'/api/grades/gradebook/{self.schedule_a.pk}/release/', {}, format='json')
+        self.assertEqual(pilot.status_code, 200, pilot.data)
+        self.client.force_authenticate(self.student)
+        overview = self.client.get('/api/grades/overview/').data
+        self.assertEqual([row['id'] for row in overview['publication_schedules']], [self.schedule_a.pk])
+        self.assertIn(self.schedule_b.pk, [row['id'] for row in overview['schedules']])
+        self.assertEqual(result_rows(self.client.get('/api/grades/item-scores/')), [])
+        for suffix in ('workspace/?section=grades', 'roster/?view=grades'):
+            protected = self.client.get(f'/api/subjects/subject-schedules/{self.schedule_a.pk}/{suffix}')
+            self.assertEqual(protected.status_code, 403, protected.data)
+        self.client.force_authenticate(self.teacher)
+        context = {'schedule': self.schedule_a.pk, 'period': category.grading_period}
+        preview_url = '/api/grades/publications/preview/'
+        publish_url = '/api/grades/publications/publish/'
+        preview = self.client.post(preview_url, context, format='json')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        score.raw_score = Decimal('8.00')
+        score.save()
+        stale = self.client.post(publish_url, {**context, 'preview_revision': preview.data['preview_revision']}, format='json')
+        self.assertEqual(stale.status_code, 409, stale.data)
+        preview = self.client.post(preview_url, context, format='json')
+        published = self.client.post(publish_url, {**context, 'preview_revision': preview.data['preview_revision']}, format='json')
+        self.assertEqual(published.status_code, 201, published.data)
+        self.client.force_authenticate(self.student)
+        snapshot = self.client.get('/api/grades/overview/').data['publications'][0]['student_snapshots'][0]
+        self.assertEqual(snapshot['snapshot']['items'][0]['raw_score'], '8.00')
+        self.client.force_authenticate(self.teacher)
+        score.raw_score = Decimal('9.00')
+        score.save()
+        preview = self.client.post(preview_url, context, format='json')
+        self.assertTrue(preview.data['has_unpublished_changes'])
+        correction = self.client.post(publish_url, {
+            **context, 'preview_revision': preview.data['preview_revision'], 'publication_note': 'Corrected score',
+        }, format='json')
+        self.assertEqual(correction.status_code, 201, correction.data)
+        self.assertEqual(correction.data['revision'], 2)
+        withdrawn = self.client.post(f"/api/grades/publications/{correction.data['id']}/withdraw/", {
+            'reason': 'Rechecking this release',
+        }, format='json')
+        self.assertEqual(withdrawn.status_code, 200, withdrawn.data)
+        self.client.force_authenticate(self.student)
+        overview = self.client.get('/api/grades/overview/').data
+        self.assertEqual(overview['publications'], [])
+        self.assertEqual([row['id'] for row in overview['publication_schedules']], [self.schedule_a.pk])
+
     def test_batch_query_count_is_bounded_as_rows_grow(self):
         item = GradeItem.objects.create(
             schedule=self.schedule_a,
@@ -1717,6 +1810,38 @@ class ScalableTeacherGradesApiTests(APITestCase):
         self.assertLessEqual(len(queries), 30)
         self.assertEqual(searched.data['count'], 1)
         self.assertEqual(searched.data['enrollments'][0]['student'], students[-1].id)
+
+    def test_matrix_and_item_response_sizes_stay_bounded_for_a_large_class(self):
+        schedule = self.schedules[0]
+        category = GradeCategory.objects.create(
+            subject=schedule.subject, category=GradeCategoryChoices.ACTIVITY,
+            grading_period=GradingPeriod.MIDTERM, name='Worksheet', weight=100,
+        )
+        students = User.objects.bulk_create([
+            User(username=f'large-gradebook-{index:03}', role=User.Role.STUDENT) for index in range(200)
+        ])
+        ScheduleStudent.objects.bulk_create([ScheduleStudent(schedule=schedule, student=student) for student in students])
+        items = GradeItem.objects.bulk_create([
+            GradeItem(schedule=schedule, grade_category=category, title=f'Worksheet {index + 1}', points_possible=10)
+            for index in range(50)
+        ])
+        StudentGradeItemScore.objects.bulk_create([
+            StudentGradeItemScore(grade_item=item, student=student, raw_score=Decimal('5.00'))
+            for item in items for student in students
+        ], batch_size=500)
+        self.client.force_authenticate(self.teacher)
+        url = f'/api/grades/gradebook/?schedule={schedule.pk}&period=MIDTERM&limit=50'
+        with CaptureQueriesContext(connection) as queries:
+            matrix = self.client.get(f'{url}&view=matrix')
+        item = self.client.get(url)
+        next_page = self.client.get(f'{url}&view=matrix&offset=50&metadata=0')
+        self.assertEqual(matrix.status_code, 200)
+        self.assertEqual(len(matrix.data['scores']), 2500)
+        self.assertLess(len(matrix.content), 1_200_000)
+        self.assertLessEqual(len(queries), 30)
+        self.assertEqual(len(item.data['scores']), 50)
+        self.assertEqual(next_page.data['items'], [])
+        self.assertEqual(len(next_page.data['scores']), 2500)
 
 
 @override_settings(REAL_STUDENT_PRIVACY_ENFORCEMENT=True)

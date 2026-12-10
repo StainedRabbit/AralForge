@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from rest_framework.exceptions import ValidationError
 
+from jobs.models import BackgroundJob
 from subjects.models import ScheduleStudent
 
 from .models import (
@@ -18,6 +19,8 @@ from .models import (
 
 
 def build_publication_snapshots(schedule, period):
+    if not schedule.is_active:
+        raise ValidationError({'schedule': 'Archived classes cannot publish grades.'})
     enrollments = list(ScheduleStudent.objects.filter(
         schedule=schedule,
         is_active=True,
@@ -33,7 +36,7 @@ def build_publication_snapshots(schedule, period):
         )}
         missing = [item.student_id for item in enrollments if not _ready(grades.get(item.student_id))]
         if missing:
-            raise ValidationError({'period': f'Final grades are incomplete for student IDs: {missing}.'})
+            raise ValidationError({'period': 'Some overall grades are incomplete.', 'students': missing})
         return [snapshot_record(schedule, item.student, period, final=grades[item.student_id]) for item in enrollments]
 
     grades = {grade.student_id: grade for grade in PeriodGrade.objects.filter(
@@ -41,7 +44,7 @@ def build_publication_snapshots(schedule, period):
     )}
     missing = [item.student_id for item in enrollments if not _ready(grades.get(item.student_id))]
     if missing:
-        raise ValidationError({'period': f'{period.title()} grades are incomplete for student IDs: {missing}.'})
+        raise ValidationError({'period': f'Some {period.title()} grades are incomplete.', 'students': missing})
 
     categories = list(GradeCategory.objects.filter(
         subject=schedule.subject, grading_period=period,
@@ -82,6 +85,28 @@ def build_publication_snapshots(schedule, period):
 def snapshot_digest(snapshot):
     canonical = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+def publication_preview(schedule, period, active):
+    latest_job = BackgroundJob.objects.filter(
+        idempotency_key=f'grade-recalculation:subject:{schedule.subject_id}',
+    ).first()
+    if latest_job and latest_job.status != BackgroundJob.Status.SUCCEEDED:
+        raise ValidationError({'period': 'Finish recalculating this subject before publishing.'})
+    policy = getattr(schedule.subject, 'grading_policy', None)
+    if policy:
+        active_students = ScheduleStudent.objects.filter(
+            schedule=schedule, is_active=True, student__is_active=True,
+        ).values('student_id')
+        if period == GradePublication.Period.OVERALL:
+            grades = FinalGrade.objects.filter(schedule=schedule)
+        else:
+            grades = PeriodGrade.objects.filter(schedule=schedule, grading_period=period)
+        if grades.filter(student_id__in=active_students, computed_at__lt=policy.updated_at).exists():
+            raise ValidationError({'period': 'Stored grades predate the current policy. Recalculate this subject before publishing.'})
+    snapshots = build_publication_snapshots(schedule, period)
+    revision = snapshot_digest({'active_release': active.pk if active else None, 'snapshots': snapshots})
+    return snapshots, revision
 
 
 def snapshot_record(schedule, student, period, *, period_grade=None, final=None, categories=(), category_grades=None, items=(), scores=None):
@@ -138,7 +163,7 @@ def snapshot_record(schedule, student, period, *, period_grade=None, final=None,
             'category_id': item.grade_category_id,
             'raw_score': decimal_string(score.raw_score) if score else None,
             'status': score.status if score else 'PENDING',
-            'remarks': score.remarks if score else '',
+            'remarks': score.remarks if score and score.status != StudentGradeItemScore.Status.EXCUSED else '',
         })
     return payload
 

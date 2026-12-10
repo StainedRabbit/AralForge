@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from subjects.access import managed_schedules_for
 
 from subjects.models import ScheduleStudent
 
@@ -50,9 +51,11 @@ class GradePublicationSerializer(serializers.ModelSerializer):
 
     def get_student_snapshots(self, obj):
         request = self.context.get('request')
-        snapshots = obj.student_snapshots.all()
-        if request and not request.user.is_admin_teacher:
-            snapshots = snapshots.filter(student=request.user)
+        snapshots = getattr(obj, 'released_student_snapshots', None)
+        if snapshots is None:
+            snapshots = obj.student_snapshots.all()
+            if request and not request.user.is_admin_teacher:
+                snapshots = snapshots.filter(student=request.user)
         return PublishedStudentGradeSerializer(snapshots, many=True).data
 
 
@@ -227,6 +230,7 @@ class StudentCategoryGradeSerializer(serializers.ModelSerializer):
 
 
 class GradeItemSerializer(serializers.ModelSerializer):
+    saved_score_count = serializers.IntegerField(read_only=True)
     subject = serializers.IntegerField(source='grade_category.subject_id', read_only=True)
     source_title = serializers.CharField(read_only=True)
     source_points_possible = serializers.DecimalField(max_digits=7, decimal_places=2, read_only=True)
@@ -243,6 +247,7 @@ class GradeItemSerializer(serializers.ModelSerializer):
             'points_possible',
             'order',
             'is_required',
+            'saved_score_count',
             'source_type',
             'module_activity',
             'attendance_session',
@@ -263,6 +268,11 @@ class GradeItemSerializer(serializers.ModelSerializer):
         required_field = source_fields.get(source_type)
         schedule = attrs.get('schedule', getattr(self.instance, 'schedule', None))
         require_schedule_for_create(self.instance, schedule)
+        if schedule and not schedule.is_active:
+            raise serializers.ValidationError({'schedule': 'Archived classes cannot be edited.'})
+        request = self.context.get('request')
+        if schedule and request and not managed_schedules_for(request.user).filter(pk=schedule.pk).exists():
+            raise serializers.ValidationError({'schedule': 'This class is unavailable.'})
 
         if schedule and grade_category and schedule.subject_id != grade_category.subject_id:
             raise serializers.ValidationError({'schedule': 'This class does not belong to the grade category subject.'})
@@ -449,5 +459,7 @@ def validate_schedule_subject(schedule, subject):
 
 
 def validate_schedule_student(schedule, student):
-    if schedule and student and not ScheduleStudent.objects.filter(schedule=schedule, student=student).exists():
+    if schedule and not schedule.is_active:
+        raise serializers.ValidationError({'schedule': 'Archived classes cannot be edited.'})
+    if schedule and student and not ScheduleStudent.objects.filter(schedule=schedule, student=student, is_active=True).exists():
         raise serializers.ValidationError({'student': 'This student is not enrolled in the selected class.'})

@@ -57,21 +57,13 @@ class GradingTemplate(models.Model):
         return self.name
 
     def apply_to_subject(self, subject):
-        created_categories = []
+        categories, _ = self.subject_category_plan(subject)
+        existing = [category for category in categories if category.pk]
+        new = [category for category in categories if category.pk is None]
+        GradeCategory.objects.bulk_create(new)
+        GradeCategory.objects.bulk_update(existing, ('weight', 'template_item'))
 
-        for item in self.items.all():
-            category, _ = GradeCategory.objects.update_or_create(
-                subject=subject,
-                grading_period=item.grading_period,
-                category=item.category,
-                name=item.name,
-                defaults={
-                    'weight': item.weight,
-                    'template_item': item,
-                },
-            )
-            created_categories.append(category)
-
+        # The policy signal recomputes once after all of the category changes are written.
         SubjectGradingPolicy.objects.update_or_create(
             subject=subject,
             defaults={
@@ -85,7 +77,23 @@ class GradingTemplate(models.Model):
             },
         )
 
-        return created_categories
+        return categories
+
+    def subject_category_plan(self, subject):
+        current = {
+            (category.grading_period, category.category, category.name): category
+            for category in GradeCategory.objects.filter(subject=subject)
+        }
+        proposed = []
+        for item in self.items.all():
+            key = (item.grading_period, item.category, item.name)
+            category = current.pop(key, None) or GradeCategory(
+                subject=subject, grading_period=item.grading_period, category=item.category, name=item.name,
+            )
+            category.weight = item.weight
+            category.template_item = item
+            proposed.append(category)
+        return proposed, list(current.values())
 
     def clean(self):
         super().clean()
@@ -626,6 +634,33 @@ class FinalGrade(models.Model):
 
     def __str__(self):
         return f'{self.student} - {self.subject}: {self.final_grade}'
+
+
+class GradeReleasePilot(models.Model):
+    schedule = models.OneToOneField(
+        'subjects.SubjectSchedule', on_delete=models.CASCADE, related_name='grade_release_pilot',
+    )
+    enabled_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    enabled_at = models.DateTimeField(auto_now_add=True)
+
+
+class GradeChange(models.Model):
+    schedule = models.ForeignKey(
+        'subjects.SubjectSchedule', on_delete=models.CASCADE, related_name='grade_changes',
+    )
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, related_name='grade_changes',
+    )
+    item_id = models.PositiveBigIntegerField(null=True)
+    action = models.CharField(max_length=40)
+    before = models.JSONField(default=dict, blank=True)
+    after = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-id']
+        indexes = [models.Index(fields=['schedule', '-id'], name='grade_change_schedule_idx')]
 
 
 class GradePublication(models.Model):

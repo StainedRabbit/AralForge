@@ -6,15 +6,17 @@ import type { StudentProfile, ThemePreference, User } from '../types'
 import { applyTheme, rememberThemePreference } from '../theme'
 import { toErrorMessage } from '../utils/format'
 import type { LearningContextMetadata } from './types'
+import type { GradePublicationRecord } from '../pages/PublishedGradesPage'
+import { createEmptyWorkspace } from '../queries/useScopedWorkspace'
 import { Icon } from '../components/Icon'
 import { MobileNavigation, Sidebar } from '../components/navigation'
 import { RouteWorkspace } from '../components/RouteWorkspace'
-import { EndpointWorkspace, SplitEndpointWorkspace } from '../components/EndpointWorkspace'
+import { SplitEndpointWorkspace } from '../components/EndpointWorkspace'
 import { Page, PageHeader, SkeletonList, StatusBanner } from '../components/ui'
 import { useAuthenticatedRequest } from '../hooks/useAuthenticatedRequest'
 import { queryKeys } from '../queries/queryKeys'
 import { LIVE_STALE_MS, startPersistentCache } from '../queries/persistentCache'
-import type { FinalGrade, GradeCategory, LevelRule, MainActivityState, Module, ModuleActivity, ModuleActivityAttempt, ModuleActivitySubmission, ModuleLesson, ModuleLessonExample, ModuleLessonProgress, ModuleTopic, PeriodGrade, PointLedger, ScheduleStudent, StudentCategoryGrade, Subject, SubjectSchedule } from '../types'
+import type { FinalGrade, GradeCategory, MainActivityState, Module, ModuleActivity, ModuleActivityAttempt, ModuleActivitySubmission, ModuleLesson, ModuleLessonExample, ModuleLessonProgress, ModuleTopic, PeriodGrade, ScheduleStudent, StudentCategoryGrade, Subject, SubjectSchedule } from '../types'
 
 const AdminApp = lazy(() => import('./AdminApp').then(module => ({ default: module.AdminApp })))
 const ActivityDetailPage = lazy(() => import('../pages/ActivityDetailPage').then(module => ({ default: module.ActivityDetailPage })))
@@ -199,8 +201,26 @@ function ActivityContextResolver({ api, activityId }: { api: WorkspaceRouteProps
   </Page>
 }
 
-type GradeOverview = { enrollments: ScheduleStudent[]; schedules: SubjectSchedule[]; categories: GradeCategory[]; category_grades: StudentCategoryGrade[]; period_grades: PeriodGrade[]; final_grades: FinalGrade[]; points: PointLedger[]; levels: LevelRule[] }
+type GradeOverview = {
+  enrollments?: ScheduleStudent[]; schedules?: SubjectSchedule[]; categories?: GradeCategory[]
+  category_grades?: StudentCategoryGrade[]; period_grades?: PeriodGrade[]; final_grades?: FinalGrade[]
+  publications?: GradePublicationRecord[]; publication_schedules?: SubjectSchedule[]
+}
 function GradeOverviewRoute({ api, currentUser, profile }: WorkspaceRouteProps) {
   const path = '/grades/overview/'
-  return <EndpointWorkspace<GradeOverview> api={api} currentUser={currentUser} profile={profile} path={path} map={payload => ({ enrollments: payload.enrollments, schedules: payload.schedules, gradeCategories: payload.categories, categoryGrades: payload.category_grades, periodGrades: payload.period_grades, finalGrades: payload.final_grades, points: payload.points, levels: payload.levels })}>{workspace => <GradesPage data={workspace} />}</EndpointWorkspace>
+  const query = useQuery({
+    queryKey: queryKeys.resource(path), queryFn: ({ signal }) => api<GradeOverview>(path, { signal }),
+    refetchOnMount: 'always', staleTime: 0, gcTime: 0,
+  })
+  if (query.isPending || (query.isFetching && !query.isFetchedAfterMount)) return <Page><SkeletonList count={3} /></Page>
+  if (query.isError || !query.data) return <Page>
+    <StatusBanner tone="warning" title="Grades could not load" message={toErrorMessage(query.error)} />
+    <button className="button button--secondary" type="button" onClick={() => void query.refetch()}>Retry</button>
+  </Page>
+  const payload = query.data
+  return <GradesPage data={{
+    ...createEmptyWorkspace(currentUser, profile), enrollments: payload.enrollments ?? [], schedules: payload.schedules ?? [],
+    gradeCategories: payload.categories ?? [], categoryGrades: payload.category_grades ?? [],
+    periodGrades: payload.period_grades ?? [], finalGrades: payload.final_grades ?? [],
+  }} publications={payload.publications} publicationSchedules={payload.publication_schedules} />
 }

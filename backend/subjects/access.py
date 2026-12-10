@@ -1,9 +1,10 @@
 from django.conf import settings
+from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
 
 from accounts.models import User
 
-from .models import SubjectSchedule
+from .models import ScheduleInstructor, SubjectSchedule
 
 
 def managed_schedules_for(user, queryset=None):
@@ -13,7 +14,9 @@ def managed_schedules_for(user, queryset=None):
     if user.role == User.Role.TEACHER:
         if not settings.REAL_STUDENT_PRIVACY_ENFORCEMENT:
             return queryset
-        return queryset.filter(instructors__instructor=user, instructors__is_active=True).distinct()
+        return queryset.filter(Exists(ScheduleInstructor.objects.filter(
+            schedule_id=OuterRef('pk'), instructor=user, is_active=True,
+        )))
     return queryset.none()
 
 

@@ -3,8 +3,13 @@ import { EmptyState, Page, PageHeader, SectionHeading, StatCard } from '../compo
 import type { SubjectSchedule } from '../types'
 import { gradeCategoryLabel, subjectLabel } from '../utils/student'
 import { displayScore, numeric, percent } from '../utils/format'
+import { PublishedGradesSection, type GradePublicationRecord } from './PublishedGradesPage'
 
-export function GradesPage({ data }: { data: RouteData }) {
+export function GradesPage({ data, publications = [], publicationSchedules = [] }: {
+  data: RouteData
+  publications?: GradePublicationRecord[]
+  publicationSchedules?: SubjectSchedule[]
+}) {
   const schedules = data.schedules.filter((schedule) => hasScheduleGrades(data, schedule.id))
   const hasLegacy = data.finalGrades.some((grade) => grade.schedule === null)
     || data.periodGrades.some((grade) => grade.schedule === null)
@@ -19,7 +24,7 @@ export function GradesPage({ data }: { data: RouteData }) {
       />
 
       <section className="stat-grid">
-        <StatCard icon="grade" label="Class records" value={schedules.length} detail="Separate class summaries" />
+        <StatCard icon="grade" label="Class records" value={schedules.length + publicationSchedules.length} detail="Separate class summaries" />
         <StatCard icon="activity" label="Category grades" value={data.categoryGrades.filter((grade) => grade.schedule !== null).length} detail="Weighted components" />
       </section>
 
@@ -27,7 +32,9 @@ export function GradesPage({ data }: { data: RouteData }) {
         <ClassGradeSection data={data} key={schedule.id} schedule={schedule} />
       ))}
 
-      {!schedules.length && !hasLegacy ? (
+      <PublishedGradesSection publications={publications} schedules={publicationSchedules} />
+
+      {!schedules.length && !hasLegacy && !publicationSchedules.length && !publications.length ? (
         <section className="section-block">
           <EmptyState icon="grade" title="No grade records" message="Your class grades will appear here after scores are recorded." />
         </section>
@@ -58,6 +65,7 @@ function ClassGradeSection({ data, schedule }: { data: RouteData; schedule: Subj
             label={['Prelim', 'Midterm', 'Prefinal', 'Final period'][index]}
             value={record?.completion_status === 'COMPLETE' ? record.raw_score : null}
             pending={record?.withheld_reason || 'Required work has not been resolved.'}
+            notApplicable={record?.completion_status === 'NOT_APPLICABLE'}
           />
         })}
         <GradeSummary
@@ -123,10 +131,10 @@ function CategoryBreakdown({ data, grades }: { data: RouteData; grades: RouteDat
               <span>{category ? gradeCategoryLabel(category) : subjectLabel(data, grade.subject)}</span>
             </div>
             <div className="grade-row__score">
-              <strong>{grade.completion_status === 'COMPLETE' ? `${numeric(grade.raw_score)}/${numeric(grade.total_score)}` : 'Pending'}</strong>
+              <strong>{grade.completion_status === 'COMPLETE' ? `${numeric(grade.raw_score)}/${numeric(grade.total_score)}` : grade.completion_status === 'NOT_APPLICABLE' ? 'Not applicable' : 'Pending'}</strong>
               {grade.completion_status === 'COMPLETE'
                 ? <span>{rawPercent}% raw · {displayScore(grade.weighted_score)} weighted</span>
-                : <span>{grade.pending_item_count} required item(s) unresolved</span>}
+                : <span>{grade.withheld_reason || `${grade.pending_item_count} required item(s) unresolved`}</span>}
             </div>
             <div className="progress-line"><span style={{ width: `${rawPercent}%` }} /></div>
           </article>
@@ -136,9 +144,9 @@ function CategoryBreakdown({ data, grades }: { data: RouteData; grades: RouteDat
   )
 }
 
-function GradeSummary({ label, value, pending }: { label: string; value: string | null; pending?: string }) {
+function GradeSummary({ label, value, pending, notApplicable }: { label: string; value: string | null; pending?: string; notApplicable?: boolean }) {
   return <div className="grade-summary-item" title={value === null ? pending : undefined}>
-    <span>{label}</span><strong>{value === null ? 'Pending' : displayScore(value)}</strong>
+    <span>{label}</span><strong>{notApplicable ? 'Not applicable' : value === null ? 'Pending' : displayScore(value)}</strong>
     {value === null && pending ? <small>{pending}</small> : null}
   </div>
 }

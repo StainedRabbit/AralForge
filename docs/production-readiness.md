@@ -173,6 +173,14 @@ Encrypt the backup directory with the organization-approved encryption tool befo
 
 6. Confirm `learning_modules.0019_activity_reliability` is applied and create/delete a disposable record to prove PostgreSQL sequences advanced correctly.
 
+## Gradebook rollout
+
+1. Apply the gradebook schema migration through the regular backend release. Keep `GRADEBOOK_PUBLISHING_ENABLED=False` while verifying score entry, Classes, Quiz review, attendance, and CSV export.
+2. Run `python manage.py audit_grade_calculations` to compare stored grades with the current calculation rules. Use `--schedule ID` to check one class. Review the reported differences before running any repair.
+3. Set `GRADEBOOK_PUBLISHING_ENABLED=True` to make release controls available. Start the pilot in one class from **Grade publication and release history**. Confirm that pilot students see an awaiting-publication message and other classes still show live grades.
+4. Check release readiness, compare the preview with stored grades, and publish a period. Verify the student view, a corrected revision, and withdrawal with a test account. Monitor failed saves, score conflicts, recalculation jobs, and release errors before expanding.
+5. To pause publishing, set `GRADEBOOK_PUBLISHING_ENABLED=False`. Pilot classes continue to use released snapshots or show awaiting publication. A withdrawn release stays withdrawn.
+
 ## Staging acceptance
 
 - `GET /api/health/` returns `200 {"status":"ok"}`.
