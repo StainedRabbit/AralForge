@@ -41,6 +41,12 @@
 .students-identity p { margin: 5px 0 0; color: var(--text-muted); font-size: 13px; }
 .students-avatar { display: grid; place-items: center; flex-shrink: 0; width: 52px; height: 52px; border: 1px solid var(--border); border-radius: 16px; background: var(--primary-soft); color: var(--primary); }
 .students-details { display: grid; gap: 20px; }
+.students-academic { margin-top: 20px; }
+.students-academic__actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.students-academic__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+.students-academic__item > div { display: grid; gap: 4px; }
+.students-academic__item small { color: var(--text-muted); }
+.students-academic__item input { max-width: 140px; }
 .students-password-reset { display: grid; justify-items: start; gap: 14px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
 .students-password-reset h3, .students-password-reset p { margin: 0; }
 .students-password-reset h3 { font-size: 17px; }

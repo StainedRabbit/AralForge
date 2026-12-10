@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
+import { Link, useBlocker, useParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, asArray } from '../../api'
 import type { AuthedRequest, RouteData } from '../../app/types'
@@ -14,6 +15,7 @@ import { BACKUP_JOB_STORAGE_KEY, DOWNLOADED_BACKUP_JOB_STORAGE_KEY } from '../..
 import { fullRecordName } from '../../utils/student'
 import { countReplacementCharacters, replacementCharacterWarning } from '../../utils/textFile'
 import { toErrorMessage } from '../../utils/format'
+import { StudentAcademicOverview } from './StudentAcademicOverview'
 import './students.css'
 
 type Props = { api: AuthedRequest; data: RouteData }
@@ -54,11 +56,10 @@ function StudentTabs({ label, tabs, value, onChange }: {
   </div>
 }
 
-export function AdminStudentsPage({ api, data }: Props) {
+export function AdminStudentsPage({ api }: Props) {
   const [query, setQuery] = useState('')
   const search = useDebounced(query)
   const [status, setStatus] = useState('all')
-  const [selected, setSelected] = useState<StudentProfile | null>(null)
   const [creating, setCreating] = useState(false)
   const queryClient = useQueryClient()
   const directory = useInfiniteQuery({
@@ -103,7 +104,7 @@ export function AdminStudentsPage({ api, data }: Props) {
           <td data-label="Email">{profile.user_detail?.email || 'Not provided'}</td>
           <td data-label="Profile"><ActivityBadge active={profile.is_active} /></td>
           <td data-label="Account">{profile.user_detail ? <ActivityBadge active={profile.user_detail.is_active} /> : 'Unavailable'}</td>
-          <td data-label="Actions"><button className="button button--secondary button--compact" type="button" data-student-trigger={profile.id} aria-label={`View ${profile.student_number}`} onClick={() => setSelected(profile)}>View student</button></td>
+          <td data-label="Actions"><Link className="button button--secondary button--compact" aria-label={`View ${profile.student_number}`} to={`/admin/students/${profile.id}`}>View student</Link></td>
         </tr>)}</tbody></table> : !directory.isPending && !directory.isError ? <div className="students-feedback">
           <Icon name="users" /><h2>{search || status !== 'all' ? 'No matching students' : 'No students yet'}</h2>
           <p>{search || status !== 'all' ? 'Try another name, student number, or profile filter.' : 'Add your first student to start the list.'}</p>
@@ -113,9 +114,6 @@ export function AdminStudentsPage({ api, data }: Props) {
       {directory.hasNextPage ? <div className="students-load-more"><button className="button button--secondary" type="button" disabled={directory.isFetching} onClick={() => void directory.fetchNextPage()}>{directory.isFetchingNextPage ? 'Loading...' : 'Load more'}</button></div> : null}
     </section>
     {creating ? <StudentDialog title="Add student" onClose={() => setCreating(false)}><CreateStudent api={api} onSaved={refreshStudents} /></StudentDialog> : null}
-    {selected ? <StudentDialog title="Student details" onClose={() => setSelected(null)}>
-      <StudentDetail api={api} data={data} initial={selected} onSaved={refreshStudents} />
-    </StudentDialog> : null}
   </Page></div>
 }
 
@@ -187,8 +185,43 @@ function StudentDialog({ title, subtitle, children, onClose }: { title: string; 
 
 const LeaveContext = createContext<() => boolean>(() => true)
 
+export function StudentWorkspacePage({ api, data }: Props) {
+  const { studentId } = useParams()
+  const path = `/accounts/students/${studentId}/`
+  const detail = useQuery({ queryKey: queryKeys.resource(path), queryFn: ({ signal }) => api<StudentProfile>(path, { signal }), enabled: Boolean(studentId) })
+  const queryClient = useQueryClient()
+  const states = useRef(new Map<string, FormState>())
+  const [hasChanges, setHasChanges] = useState(false)
+  const report = useCallback((id: string, state: FormState | null) => {
+    if (state) states.current.set(id, state); else states.current.delete(id)
+    setHasChanges([...states.current.values()].some((value) => value.dirty || value.busy))
+  }, [])
+  const canLeave = useCallback(() => {
+    const values = [...states.current.values()]
+    if (values.some((value) => value.busy)) return false
+    return !values.some((value) => value.dirty) || window.confirm('Discard unsaved changes?')
+  }, [])
+  const blocker = useBlocker(hasChanges)
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    if (canLeave()) blocker.proceed(); else blocker.reset()
+  }, [blocker, canLeave])
+  useEffect(() => {
+    const unload = (event: BeforeUnloadEvent) => { if (hasChanges) { event.preventDefault(); event.returnValue = '' } }
+    window.addEventListener('beforeunload', unload)
+    return () => window.removeEventListener('beforeunload', unload)
+  }, [hasChanges])
+  const refresh = async () => {
+    await Promise.all([detail.refetch(), queryClient.invalidateQueries({ queryKey: ['student-directory'] })])
+  }
+  return <div className="students-page"><Page><PageHeader title="Student workspace" actions={<Link className="button button--secondary" to="/admin/students">Back to students</Link>} />
+    {detail.isPending ? <p role="status">Loading student...</p> : detail.isError || !detail.data ? <Feedback error={detail.error ?? 'Student not found.'} retry={() => void detail.refetch()} /> :
+      <GuardContext.Provider value={report}><LeaveContext.Provider value={canLeave}><StudentDetail api={api} data={data} initial={detail.data} onSaved={refresh} /></LeaveContext.Provider></GuardContext.Provider>}
+  </Page></div>
+}
+
 function StudentDetail({ api, data, initial, onSaved }: { api: AuthedRequest; data: RouteData; initial: StudentProfile; onSaved: () => Promise<void> }) {
-  const [tab, setTab] = useState('Details')
+  const [tab, setTab] = useState('Overview')
   const canLeave = useContext(LeaveContext)
   const path = `/accounts/students/${initial.id}/`
   const detail = useQuery({ queryKey: queryKeys.resource(path), queryFn: ({ signal }) => api<StudentProfile>(path, { signal }) })
@@ -200,12 +233,12 @@ function StudentDetail({ api, data, initial, onSaved }: { api: AuthedRequest; da
     await onSaved()
   }
   const tabs = data.currentUser?.role === 'ADMIN'
-    ? ['Details', 'Enrollments', 'Modules', 'Attempts']
-    : ['Details', 'Enrollments', 'Modules']
+    ? ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules', 'Attempts']
+    : ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules']
   return <>
     <div className="students-identity"><div className="students-avatar"><Icon name="users" /></div><div><StudentName profile={profile} /><p>{profile.student_number}</p></div></div>
     <StudentTabs label="Student detail sections" tabs={tabs} value={tab} onChange={(next) => { if (next !== tab && !canLeave()) return false; setTab(next) }} />
-    {detail.isPending ? <p role="status">Loading student details...</p> : detail.isError ? <Feedback error={detail.error} retry={() => void detail.refetch()} /> : !user ? <p role="alert">Account details are unavailable.</p> : tab === 'Details' ? <div className="students-details">
+    {detail.isPending ? <p role="status">Loading student details...</p> : detail.isError ? <Feedback error={detail.error} retry={() => void detail.refetch()} /> : !user ? <p role="alert">Account details are unavailable.</p> : tab === 'Overview' || tab === 'Grades' ? <StudentAcademicOverview api={api} profile={profile} mode={tab} onNavigate={setTab} report={useFormGuard} /> : tab === 'Details' ? <div className="students-details">
       <StudentForm key={`account-${user.id}`} title="Account details" fields={accountFields} initial={accountDraft(user)} api={api} endpoint={`/accounts/users/${user.id}/`} method="PATCH"
         onSaved={(value) => saved(value as User)} success="Account details saved." />
       <StudentForm key={`profile-${profile.id}`} title="Student profile" fields={profileFields} initial={{ student_number: profile.student_number, is_active: profile.is_active }} api={api} endpoint={path} method="PATCH"

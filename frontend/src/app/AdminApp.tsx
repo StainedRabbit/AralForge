@@ -17,6 +17,7 @@ const AdminLessonEditorPage = lazy(() => import('../pages/admin/AdminLessonEdito
 const AdminModuleEditorPage = lazy(() => import('../pages/admin/AdminModuleEditorPage').then(module => ({ default: module.AdminModuleEditorPage })))
 const AdminModulesPage = lazy(() => import('../pages/admin/AdminModulesPage').then(module => ({ default: module.AdminModulesPage })))
 const AdminStudentsPage = lazy(() => import('../pages/admin/AdminStudentsPage').then(module => ({ default: module.AdminStudentsPage })))
+const StudentWorkspacePage = lazy(() => import('../pages/admin/AdminStudentsPage').then(module => ({ default: module.StudentWorkspacePage })))
 const AdminSubmissionReviewPage = lazy(() => import('../pages/admin/AdminSubmissionReviewPage').then(module => ({ default: module.AdminSubmissionReviewPage })))
 const AdminTopicEditorPage = lazy(() => import('../pages/admin/AdminTopicEditorPage').then(module => ({ default: module.AdminTopicEditorPage })))
 const LessonPresentationPage = lazy(() => import('../pages/admin/LessonPresentationPage').then(module => ({ default: module.LessonPresentationPage })))
@@ -57,6 +58,7 @@ export function AdminApp({ api, currentUser, profile, pendingCount, onLogout, th
       <Suspense fallback={<SkeletonList count={4} />}><Routes>
         <Route path="/admin" element={<AdminDashboardPage api={api} currentUser={currentUser} />} />
         <Route path="/admin/students" element={scoped(STUDENTS, data => <AdminStudentsPage api={api} data={data} />)} />
+        <Route path="/admin/students/:studentId" element={scoped(STUDENTS, data => <StudentWorkspacePage api={api} data={data} />)} />
         <Route path="/admin/classes" element={scoped(CLASSES, data => <AdminClassesPage api={api} data={data} refresh={data.refresh} />)} />
         <Route path="/admin/academic-setup" element={<Navigate replace to="/admin/classes" />} />
         <Route path="/admin/modules" element={scoped(MODULES, data => <AdminModulesPage api={api} data={data} refresh={data.refresh} />)} />

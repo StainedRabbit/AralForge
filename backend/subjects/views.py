@@ -389,7 +389,7 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
 
         roster = schedule.students.all()
         student = request.query_params.get('student')
-        if section == 'grades' and student:
+        if section in {'grades', 'attendance'} and student:
             if not student.isdigit():
                 raise serializers.ValidationError({'student': 'Select a valid student.'})
             roster = roster.filter(student_id=student)
@@ -422,15 +422,22 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
 
         if section == 'attendance':
             sessions = AttendanceSession.objects.filter(schedule=schedule)
-            payload['attendance_sessions'] = AttendanceSessionSerializer(
-                sessions, many=True, context=context,
-            ).data
+            payload['attendance_sessions'] = (
+                list(sessions.values('id', 'date', 'title')) if student else
+                AttendanceSessionSerializer(sessions, many=True, context=context).data
+            )
+            records = AttendanceRecord.objects.filter(session__schedule=schedule)
+            if student:
+                records = records.filter(student_id=student)
             payload['attendance_records'] = AttendanceRecordSerializer(
-                AttendanceRecord.objects.filter(session__schedule=schedule),
+                records,
                 many=True,
                 context=context,
             ).data
-            return Response(payload)
+            response = Response(payload)
+            if student:
+                response['Cache-Control'] = 'private, no-store'
+            return response
 
         categories = GradeCategory.objects.filter(subject=schedule.subject)
         items = GradeItem.objects.filter(schedule=schedule).select_related(
@@ -469,7 +476,10 @@ class SubjectScheduleViewSet(viewsets.ModelViewSet):
                 many=True, context=context,
             ).data,
         })
-        return Response(payload)
+        response = Response(payload)
+        if student:
+            response['Cache-Control'] = 'private, no-store'
+        return response
 
     @action(detail=True, methods=['post'], url_path='enroll-students')
     def enroll_students(self, request, pk=None):

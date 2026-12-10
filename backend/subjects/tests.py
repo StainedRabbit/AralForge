@@ -517,6 +517,27 @@ class SubjectScheduleApiTests(APITestCase):
         self.assertEqual(self.client.get(url, {'include_search_fields': '1'}).status_code, 403)
         self.assertEqual(self.client.get(url).status_code, 200)
 
+    def test_student_attendance_workspace_returns_only_selected_student(self):
+        from attendance.models import AttendanceSession
+
+        schedule = self.create_schedule()
+        other = get_user_model().objects.create_user(username='other-student', role='STUDENT')
+        ScheduleStudent.objects.create(schedule=schedule, student=self.student, is_active=False)
+        ScheduleStudent.objects.create(schedule=schedule, student=other)
+        session = AttendanceSession.objects.create(schedule=schedule, subject=self.subject, school_year_semester=self.term, title='Class', date='2027-08-30')
+        session.roster_students.add(self.student, other)
+        AttendanceRecord.objects.create(session=session, student=self.student, status='PRESENT')
+        AttendanceRecord.objects.create(session=session, student=other, status='ABSENT')
+        self.client.force_authenticate(self.teacher)
+        url = f'/api/subjects/subject-schedules/{schedule.id}/workspace/'
+        response = self.client.get(url, {'section': 'attendance', 'student': self.student.id})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row['student'] for row in response.data['attendance_records']], [self.student.id])
+        self.assertNotIn('roster_students', response.data['attendance_sessions'][0])
+        self.assertEqual(self.client.get(url, {'section': 'attendance', 'student': 'invalid'}).status_code, 400)
+        self.client.force_authenticate(self.student)
+        self.assertEqual(self.client.get(url, {'section': 'attendance', 'student': self.student.id}).status_code, 403)
+
     def test_class_workspace_loads_only_the_requested_section(self):
         from attendance.models import AttendanceRecord, AttendanceSession
         from grades.models import GradeCategory, GradeCategoryChoices, GradeItem, GradeItemSourceType, StudentGradeItemScore
