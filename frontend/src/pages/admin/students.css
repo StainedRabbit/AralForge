@@ -19,6 +19,7 @@
 .students-table td { padding: 18px 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .students-table td:first-child, .students-table th:first-child { padding-left: 24px; }
 .students-table tbody tr:hover { background: var(--surface-muted); }
+.students-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .students-name { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .students-name strong { color: var(--brand-navy); }
 .students-badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: var(--surface-muted); border-radius: 20px; padding: 4px 9px; font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
@@ -43,8 +44,9 @@
 .students-details { display: grid; gap: 20px; }
 .students-academic { margin-top: 20px; }
 .students-academic__actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.students-academic__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
-.students-academic__item > div { display: grid; gap: 4px; }
+.students-academic__item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 168px) auto; align-items: start; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border); }
+.students-academic__item > div { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.students-academic__item > a { align-self: center; }
 .students-academic__item small { color: var(--text-muted); }
 .students-academic__item input { max-width: 140px; }
 .students-password-reset { display: grid; justify-items: start; gap: 14px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
@@ -87,6 +89,53 @@
 .students-modules .student-module-access-list article { flex-wrap: wrap; }
 .students-modules .student-module-grant-form { grid-template-columns: minmax(0, 1fr); }
 .students-modules .student-module-access-list__actions { flex-wrap: wrap; }
+.students-tabs { max-width: 100%; overflow-x: auto; }
+.students-tabs [role="tab"] { flex: 0 0 auto; min-height: 44px; }
+.students-filter select, .students-drawer__header, .students-form, .students-enrollments, .students-modules .student-module-access-section { background: var(--surface); }
+.students-overview h2, .students-class h2 { margin: 4px 0 0; font-size: 20px; line-height: 1.2; }
+.students-kicker { color: var(--text-muted); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.students-overview__facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.students-overview__facts > div { display: grid; gap: 6px; min-width: 0; padding: 14px; background: var(--surface-muted); border-radius: 10px; }
+.students-overview__facts span, .students-grade-summary span { color: var(--text-muted); font-size: 12px; }
+.students-overview__facts strong { overflow-wrap: anywhere; }
+.students-grade-summary { display: grid; grid-template-columns: minmax(135px, .8fr) 3fr; gap: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-muted); }
+.students-grade-summary__overall, .students-grade-summary__periods dd { display: grid; align-content: start; gap: 5px; }
+.students-grade-summary__overall strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.students-grade-summary small { color: var(--text-muted); overflow-wrap: anywhere; }
+.students-grade-summary__periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; }
+.students-grade-summary__periods > div { min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--border); }
+.students-grade-summary__periods dt { font-weight: 650; font-size: 13px; }
+.students-grade-summary__periods dd { margin: 4px 0 0; }
+.students-grade-summary .students-grade-status { justify-self: start; font-weight: 650; color: var(--text); }
+.students-grade-status[data-status="COMPLETE"] { color: var(--success); }
+.students-grade-status[data-status="PENDING"] { color: var(--warning); }
+.students-attendance strong { text-transform: capitalize; }
+.students-score-editor { display: grid; gap: 16px; min-width: 0; }
+.students-score-filters { display: grid; grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) minmax(140px, 1.5fr) auto; gap: 12px; align-items: end; }
+.students-score-filters > * { min-width: 0; }
+.students-needs-score { min-height: 44px; }
+.students-score-empty { display: grid; justify-items: start; gap: 8px; }
+.students-score-editor .students-score-count { margin: 0; }
+.students-score-group h4 { margin: 0 0 8px; }
+.students-score-field { min-width: 0; scroll-margin-bottom: 160px; }
+.students-score-field .students-score-error { color: var(--danger); line-height: 1.4; }
+.students-academic__item .students-score-unsaved { color: var(--warning); font-weight: 650; }
+.students-save-bar { position: sticky; bottom: 12px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-soft); }
+.students-save-bar__count { display: grid; font-size: 13px; }
+.students-save-bar__count span { color: var(--text-muted); }
+.students-score-feedback { padding: 12px 14px; border-radius: 8px; background: var(--success-soft); }
+.students-score-feedback--error { background: var(--danger-soft); }
+.students-score-feedback p { color: var(--text); margin: 0; }
+.students-score-feedback button { margin-top: 10px; }
+.students-save-bar .students-score-feedback { flex-basis: 100%; margin: 0; color: var(--text); }
+.students-score-conflicts { padding: 16px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-muted); overflow-wrap: anywhere; }
+.students-score-conflicts h4 { margin: 0; }
+.students-score-conflicts article { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.students-score-conflicts dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+.students-score-conflicts dt { font-size: 13px; color: var(--text-muted); }
+.students-score-conflicts dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.students-attendance ul { display: grid; gap: 0; max-height: 320px; overflow: auto; margin: 12px 0 0; padding: 0; list-style: none; }
+.students-attendance li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
 @media (max-width: 1050px) {
   .students-table thead { display: none; }
   .students-table, .students-table tbody { display: block; }
@@ -95,6 +144,10 @@
   .students-table td::before { content: attr(data-label); font-size: 11px; color: var(--text-muted); }
   .students-table td:first-child { grid-column: 1 / -1; font-size: 16px; }
   .students-table td:first-child::before { display: none; }
+}
+@media (max-width: 900px) {
+  .students-save-bar { bottom: calc(var(--mobile-tabbar-height) + 8px + env(safe-area-inset-bottom)); }
+  .students-score-field { scroll-margin-bottom: 220px; }
 }
 @media (max-width: 600px) {
   .students-page .page-header { align-items: stretch; gap: 10px; padding-block: 4px 10px; }
@@ -109,7 +162,15 @@
   .students-identity .students-name { font-size: 20px; }
   .students-form, .students-enrollments, .students-password-reset, .student-attempt-reset { padding: 18px; }
   .students-form__fields { grid-template-columns: minmax(0, 1fr); }
-  .students-tabs [role="tab"] { flex: 1; padding: 12px 9px; font-size: 13px; }
+  .students-tabs [role="tab"] { flex: 0 0 auto; padding: 12px; font-size: 13px; }
+  .students-overview__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .students-grade-summary { grid-template-columns: 1fr; }
+  .students-grade-summary__periods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .students-score-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .students-score-filters > :nth-child(n+3) { grid-column: 1 / -1; }
+  .students-academic__item { grid-template-columns: minmax(0, 1fr) minmax(76px, 110px); gap: 8px 12px; }
+  .students-academic__item > a { grid-column: 1 / -1; justify-self: start; }
+  .students-save-bar .button { min-height: 44px; }
   .students-enrollments article { align-items: start; flex-direction: column; }
   .students-modules .student-module-access-section { padding: 14px; }
   .students-modules .student-module-access-list article { display: flex; }

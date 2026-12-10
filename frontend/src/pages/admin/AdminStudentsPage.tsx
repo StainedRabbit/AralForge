@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
-import { Link, useBlocker, useParams } from 'react-router-dom'
+import type { FormEvent, MouseEvent, ReactNode } from 'react'
+import { Link, Navigate, Route, Routes, useBlocker, useParams, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, asArray } from '../../api'
 import type { AuthedRequest, RouteData } from '../../app/types'
@@ -37,13 +37,12 @@ function useDebounced(value: string) {
   return debounced
 }
 
-function StudentTabs({ label, tabs, value, onChange }: {
-  label: string; tabs: string[]; value: string; onChange: (value: string) => void | boolean
+function StudentTabs({ label, tabs, value, onChange, id }: {
+  label: string; tabs: string[]; value: string; onChange: (value: string) => void | boolean; id: string
 }) {
-  const id = useId()
   return <div className="students-tabs" role="tablist" aria-label={label}>
     {tabs.map((tab, index) => <button key={tab} id={`${id}-${index}`} type="button" role="tab"
-      aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
+      aria-controls={`${id}-panel`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1}
       onClick={() => onChange(tab)} onKeyDown={(event) => {
         const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
           : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
@@ -56,10 +55,26 @@ function StudentTabs({ label, tabs, value, onChange }: {
   </div>
 }
 
-export function AdminStudentsPage({ api }: Props) {
+type DirectoryPosition = { scrollY: number; link: string }
+
+export function AdminStudentsPage({ api, data }: Props) {
   const [query, setQuery] = useState('')
-  const search = useDebounced(query)
   const [status, setStatus] = useState('all')
+  const search = useDebounced(query)
+  const positionRef = useRef<DirectoryPosition | null>(null)
+  return <Routes>
+    <Route index element={<StudentDirectory api={api} query={query} search={search} status={status}
+      setQuery={setQuery} setStatus={setStatus} positionRef={positionRef} />} />
+    <Route path=":studentId" element={<StudentWorkspacePage api={api} data={data} />} />
+    <Route path="*" element={<Navigate replace to="/admin/students" />} />
+  </Routes>
+}
+
+function StudentDirectory({ api, query, search, status, setQuery, setStatus, positionRef }: {
+  api: AuthedRequest; query: string; search: string; status: string
+  setQuery: (value: string) => void; setStatus: (value: string) => void
+  positionRef: { current: DirectoryPosition | null }
+}) {
   const [creating, setCreating] = useState(false)
   const queryClient = useQueryClient()
   const directory = useInfiniteQuery({
@@ -75,6 +90,28 @@ export function AdminStudentsPage({ api }: Props) {
     getNextPageParam: (page) => page.next ? new URL(page.next, window.location.origin).searchParams.get('cursor') ?? undefined : undefined,
   })
   const profiles = directory.data?.pages.flatMap((page) => page.results) ?? []
+  useEffect(() => {
+    if (directory.isPending || search !== query.trim()) return
+    const frame = window.requestAnimationFrame(() => {
+      const saved = positionRef.current
+      if (!saved) return
+      positionRef.current = null
+      const link = document.querySelector<HTMLElement>(`[data-student-trigger="${saved.link}"]`)
+      if (link) {
+        link.focus({ preventScroll: true })
+        window.scrollTo({ top: saved.scrollY, behavior: 'instant' })
+      } else {
+        document.querySelector<HTMLElement>('[aria-label="Search students"]')?.focus()
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [directory.isPending, positionRef, query, search])
+
+  function rememberPosition(event: MouseEvent<HTMLAnchorElement>, link: string) {
+    if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      positionRef.current = { scrollY: window.scrollY, link }
+    }
+  }
   const refreshStudents = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['student-directory'] }),
@@ -104,7 +141,14 @@ export function AdminStudentsPage({ api }: Props) {
           <td data-label="Email">{profile.user_detail?.email || 'Not provided'}</td>
           <td data-label="Profile"><ActivityBadge active={profile.is_active} /></td>
           <td data-label="Account">{profile.user_detail ? <ActivityBadge active={profile.user_detail.is_active} /> : 'Unavailable'}</td>
-          <td data-label="Actions"><Link className="button button--secondary button--compact" aria-label={`View ${profile.student_number}`} to={`/admin/students/${profile.id}`}>View student</Link></td>
+          <td data-label="Actions"><div className="students-row-actions">
+            <Link className="button button--secondary button--compact" aria-label={`View ${profile.student_number}`}
+              data-student-trigger={`${profile.id}-view`} onClick={(event) => rememberPosition(event, `${profile.id}-view`)}
+              to={`/admin/students/${profile.id}`}>View student</Link>
+            <Link className="button button--secondary button--compact" aria-label={`Grades for ${profile.student_number}`}
+              data-student-trigger={`${profile.id}-grades`} onClick={(event) => rememberPosition(event, `${profile.id}-grades`)}
+              to={`/admin/students/${profile.id}?tab=grades`}>Grades</Link>
+          </div></td>
         </tr>)}</tbody></table> : !directory.isPending && !directory.isError ? <div className="students-feedback">
           <Icon name="users" /><h2>{search || status !== 'all' ? 'No matching students' : 'No students yet'}</h2>
           <p>{search || status !== 'all' ? 'Try another name, student number, or profile filter.' : 'Add your first student to start the list.'}</p>
@@ -185,8 +229,10 @@ function StudentDialog({ title, subtitle, children, onClose }: { title: string; 
 
 const LeaveContext = createContext<() => boolean>(() => true)
 
-export function StudentWorkspacePage({ api, data }: Props) {
+function StudentWorkspacePage({ api, data }: Props) {
   const { studentId } = useParams()
+  const [params] = useSearchParams()
+  const initialTab = params.get('tab') === 'grades' ? 'Grades' : 'Overview'
   const path = `/accounts/students/${studentId}/`
   const detail = useQuery({ queryKey: queryKeys.resource(path), queryFn: ({ signal }) => api<StudentProfile>(path, { signal }), enabled: Boolean(studentId) })
   const queryClient = useQueryClient()
@@ -203,6 +249,9 @@ export function StudentWorkspacePage({ api, data }: Props) {
   }, [])
   const blocker = useBlocker(hasChanges)
   useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [studentId])
+  useEffect(() => {
     if (blocker.state !== 'blocked') return
     if (canLeave()) blocker.proceed(); else blocker.reset()
   }, [blocker, canLeave])
@@ -216,12 +265,13 @@ export function StudentWorkspacePage({ api, data }: Props) {
   }
   return <div className="students-page"><Page><PageHeader title="Student workspace" actions={<Link className="button button--secondary" to="/admin/students">Back to students</Link>} />
     {detail.isPending ? <p role="status">Loading student...</p> : detail.isError || !detail.data ? <Feedback error={detail.error ?? 'Student not found.'} retry={() => void detail.refetch()} /> :
-      <GuardContext.Provider value={report}><LeaveContext.Provider value={canLeave}><StudentDetail api={api} data={data} initial={detail.data} onSaved={refresh} /></LeaveContext.Provider></GuardContext.Provider>}
+      <GuardContext.Provider value={report}><LeaveContext.Provider value={canLeave}><StudentDetail key={`${studentId}-${initialTab}`} api={api} data={data} initial={detail.data} initialTab={initialTab} onSaved={refresh} /></LeaveContext.Provider></GuardContext.Provider>}
   </Page></div>
 }
 
-function StudentDetail({ api, data, initial, onSaved }: { api: AuthedRequest; data: RouteData; initial: StudentProfile; onSaved: () => Promise<void> }) {
-  const [tab, setTab] = useState('Overview')
+function StudentDetail({ api, data, initial, initialTab, onSaved }: { api: AuthedRequest; data: RouteData; initial: StudentProfile; initialTab: 'Overview' | 'Grades'; onSaved: () => Promise<void> }) {
+  const [tab, setTab] = useState<string>(initialTab)
+  const tabsId = useId()
   const canLeave = useContext(LeaveContext)
   const path = `/accounts/students/${initial.id}/`
   const detail = useQuery({ queryKey: queryKeys.resource(path), queryFn: ({ signal }) => api<StudentProfile>(path, { signal }) })
@@ -237,8 +287,9 @@ function StudentDetail({ api, data, initial, onSaved }: { api: AuthedRequest; da
     : ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules']
   return <>
     <div className="students-identity"><div className="students-avatar"><Icon name="users" /></div><div><StudentName profile={profile} /><p>{profile.student_number}</p></div></div>
-    <StudentTabs label="Student detail sections" tabs={tabs} value={tab} onChange={(next) => { if (next !== tab && !canLeave()) return false; setTab(next) }} />
-    {detail.isPending ? <p role="status">Loading student details...</p> : detail.isError ? <Feedback error={detail.error} retry={() => void detail.refetch()} /> : !user ? <p role="alert">Account details are unavailable.</p> : tab === 'Overview' || tab === 'Grades' ? <StudentAcademicOverview api={api} profile={profile} mode={tab} onNavigate={setTab} report={useFormGuard} /> : tab === 'Details' ? <div className="students-details">
+    <StudentTabs id={tabsId} label="Student detail sections" tabs={tabs} value={tab} onChange={(next) => { if (next !== tab && !canLeave()) return false; setTab(next) }} />
+    <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${tabs.indexOf(tab)}`}>
+    {detail.isPending ? <p role="status">Loading student details...</p> : detail.isError && !detail.data ? <Feedback error={detail.error} retry={() => void detail.refetch()} /> : !user ? <p role="alert">Account details are unavailable.</p> : tab === 'Overview' || tab === 'Grades' ? <StudentAcademicOverview api={api} profile={profile} mode={tab} onNavigate={setTab} report={useFormGuard} canLeave={canLeave} /> : tab === 'Details' ? <div className="students-details">
       <StudentForm key={`account-${user.id}`} title="Account details" fields={accountFields} initial={accountDraft(user)} api={api} endpoint={`/accounts/users/${user.id}/`} method="PATCH"
         onSaved={(value) => saved(value as User)} success="Account details saved." />
       <StudentForm key={`profile-${profile.id}`} title="Student profile" fields={profileFields} initial={{ student_number: profile.student_number, is_active: profile.is_active }} api={api} endpoint={path} method="PATCH"
@@ -248,6 +299,7 @@ function StudentDetail({ api, data, initial, onSaved }: { api: AuthedRequest; da
     </div> : tab === 'Enrollments' ? <StudentEnrollments api={api} studentId={profile.user} onSaved={onSaved} />
       : tab === 'Modules' ? <StudentResources api={api} data={data}>{(resources) => <StudentModules api={api} data={resources} profile={profile} onSaved={onSaved} />}</StudentResources>
         : <StudentAttemptReset api={api} studentId={profile.user} studentName={fullRecordName(user) || profile.student_number} />}
+    </div>
   </>
 }
 
