@@ -55,8 +55,8 @@ def apply_score_batch(user, changes):
             errors[str(index)] = {'detail': 'grade_item and student must be integers.'}
             continue
         operation = str(change.get('operation') or 'upsert').strip().lower()
-        if operation not in {'upsert', 'delete'}:
-            errors[str(index)] = {'operation': 'Use upsert or delete.'}
+        if operation not in {'upsert', 'delete', 'override'}:
+            errors[str(index)] = {'operation': 'Use upsert, delete, or override.'}
             continue
         key = (item_id, student_id)
         if key in seen:
@@ -99,7 +99,7 @@ def apply_score_batch(user, changes):
             row_errors['grade_item'] = 'Unknown grade item.'
         elif not item.schedule.is_active:
             row_errors['grade_item'] = 'Archived classes cannot be edited.'
-        elif item.source_type != GradeItemSourceType.MANUAL:
+        elif item.source_type != GradeItemSourceType.MANUAL and operation != 'override':
             row_errors['grade_item'] = 'Use the linked source or the override action to change this score.'
         elif (item.schedule_id, student_id) not in enrolled:
             row_errors['student'] = 'This student is not enrolled in the selected class.'
@@ -107,12 +107,17 @@ def apply_score_batch(user, changes):
             row_errors['student'] = 'Unknown student.'
 
         score = existing.get((item_id, student_id))
-        if score and score.origin != StudentGradeItemScore.Origin.MANUAL:
+        if score and score.origin != StudentGradeItemScore.Origin.MANUAL and operation != 'override':
             row_errors['detail'] = 'Use the override actions to change this score.'
         status_value = str(change.get('status') or StudentGradeItemScore.Status.GRADED).upper()
         raw_score = None
         remarks = str(change.get('remarks') or '')
-        if operation == 'upsert':
+        if operation in {'upsert', 'override'}:
+            if operation == 'override':
+                try:
+                    validate_score_reason(change.get('reason'), maximum=240)
+                except serializers.ValidationError as error:
+                    row_errors['reason'] = error.detail
             if status_value not in StudentGradeItemScore.Status.values:
                 row_errors['status'] = 'Use GRADED or EXCUSED.'
             if len(remarks) > 160:
@@ -145,7 +150,7 @@ def apply_score_batch(user, changes):
                     'current': str(score.raw_score) if score and score.raw_score is not None else 'Pending',
                 }
                 continue
-        prepared.append((operation, item, student, score, raw_score, status_value, remarks))
+        prepared.append((operation, item, student, score, raw_score, status_value, remarks, change.get('reason', '')))
 
     if errors:
         raise serializers.ValidationError({'changes': errors})
@@ -160,7 +165,7 @@ def apply_score_batch(user, changes):
     affected = set()
     changed_keys = []
     history = []
-    for operation, item, student, score, raw_score, status_value, remarks in prepared:
+    for operation, item, student, score, raw_score, status_value, remarks, reason in prepared:
         affected.add((student.id, item.grade_category_id, item.schedule_id))
         before = score_values(score)
         if operation == 'delete':
@@ -175,6 +180,9 @@ def apply_score_batch(user, changes):
             score.status = status_value
             score.remarks = remarks
             score.computed_at = now
+            if operation == 'override':
+                score.origin = StudentGradeItemScore.Origin.OVERRIDE
+                score.override_reason = reason
             updates.append(score)
         else:
             score = StudentGradeItemScore(
@@ -183,12 +191,13 @@ def apply_score_batch(user, changes):
                 raw_score=raw_score,
                 status=status_value,
                 remarks=remarks,
-                origin=StudentGradeItemScore.Origin.MANUAL,
+                origin=StudentGradeItemScore.Origin.OVERRIDE if operation == 'override' else StudentGradeItemScore.Origin.MANUAL,
+                override_reason=reason if operation == 'override' else '',
             )
             creates.append(score)
         after = score_values(score)
         if before != after:
-            history.append(score_change(user, item, student.id, 'MARK', before, after))
+            history.append(score_change(user, item, student.id, 'OVERRIDE' if operation == 'override' else 'MARK', before, after))
 
     if delete_ids:
         StudentGradeItemScore.objects.filter(id__in=delete_ids).delete()
@@ -196,7 +205,7 @@ def apply_score_batch(user, changes):
         StudentGradeItemScore.objects.bulk_create(creates, batch_size=500)
     if updates:
         StudentGradeItemScore.objects.bulk_update(
-            updates, ('raw_score', 'status', 'remarks', 'computed_at'), batch_size=500,
+            updates, ('raw_score', 'status', 'remarks', 'computed_at', 'origin', 'override_reason'), batch_size=500,
         )
     GradeChange.objects.bulk_create(history, batch_size=500)
 

@@ -148,7 +148,7 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
     if (choice === 'draft') {
       const item = items.get(itemId)
       const saved = scores.get(itemId)
-      if (!item || !editable || !isManualEntry(item, saved)) return
+      if (!item || !editable) return
       setDrafts((current) => ({ ...current, [itemId]: scoreDraft(item, saved, current[itemId].value) }))
     } else {
       removeDraft(itemId)
@@ -165,8 +165,12 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
       const entry = drafts[itemId]
       const item = items.get(itemId)
       const value = entry.value.trim()
-      if (!item || !isManualEntry(item, scores.get(itemId))) {
+      if (!item) {
         validation[itemId] = 'This score can no longer be edited here.'
+        continue
+      }
+      if (!value && !isManualEntry(item, scores.get(itemId))) {
+        validation[itemId] = 'Enter a score. Use score options to restore the original source score.'
         continue
       }
       if (value && (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(value) || Number(value) > Number(item.points_possible))) {
@@ -175,7 +179,8 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
       }
       if (value === entry.originalValue) continue
       changes.push({
-        grade_item: itemId, student, operation: value ? 'upsert' : 'delete', raw_score: value,
+        grade_item: itemId, student, operation: isManualEntry(item, scores.get(itemId)) ? (value ? 'upsert' : 'delete') : 'override', raw_score: value,
+        reason: 'Score entered from student grade view',
         remarks: entry.remarks, score_revision: entry.scoreRevision, item_revision: entry.itemRevision,
       })
     }
@@ -221,13 +226,13 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
   const invisibleErrors = Object.keys(errors).some((key) => !visibleIds.has(Number(key)) && items.has(Number(key)))
   const lockedErrors = Object.keys(errors).map(Number).filter((key) => {
     const item = items.get(key)
-    return !item || !isManualEntry(item, scores.get(key))
+    return !item
   })
 
   return <section className="students-score-editor" aria-labelledby={`${id}-title`}>
     <div>
       <h3 id={`${id}-title`}>Scores</h3>
-      {editable && data.grade_items.length > 0 ? <p>Clearing a saved score removes it when you save.</p> : null}
+      {editable && data.grade_items.length > 0 ? <p>Enter scores below and save your changes. Scores for linked activities are saved as overrides. Clearing a manual score removes it.</p> : null}
     </div>
     {data.grade_items.length > 0 ? <div className="students-score-filters" role="group" aria-label="Score filters">
       <label className="admin-field"><span>Grading period</span>
@@ -274,7 +279,7 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
           <div className="students-academic__actions">
             <button className="button button--secondary" type="button" disabled={!reviewReady || busy}
               aria-label={`Use saved score for ${draft.title}`} onClick={() => resolveConflict(itemId, 'saved')}>Use saved score</button>
-            {item && editable && isManualEntry(item, saved) ? <button className="button button--secondary" type="button"
+            {item && editable ? <button className="button button--secondary" type="button"
               disabled={!reviewReady || busy} aria-label={`Keep my edit for ${draft.title}`}
               onClick={() => resolveConflict(itemId, 'draft')}>Keep my edit</button> : null}
           </div>
@@ -297,7 +302,7 @@ export function StudentScoreEditor({ api, data, schedule, student, editable, rep
       {groupItems.map((item) => {
         const score = scores.get(item.id)
         const draft = drafts[item.id]
-        const canEdit = editable && isManualEntry(item, score)
+        const canEdit = editable
         const errorId = `${id}-error-${item.id}`
         return <div className="students-academic__item" key={item.id}>
           <div><strong>{item.title}</strong>

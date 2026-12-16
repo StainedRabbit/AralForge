@@ -403,6 +403,26 @@ class ClassScopedGradeTests(APITestCase):
         )
         self.assertEqual(score_response.status_code, 400)
 
+    def test_batch_override_for_linked_item_records_history_and_checks_revision(self):
+        item = GradeItem.objects.create(schedule=self.schedule_a, grade_category=self.category,
+                                        title='Linked quiz', points_possible=Decimal('20.00'))
+        GradeItem.objects.filter(pk=item.pk).update(source_type=GradeItemSourceType.MODULE_ACTIVITY)
+        item.refresh_from_db()
+        self.client.force_authenticate(self.teacher)
+        change = {'operation': 'override', 'grade_item': item.id, 'student': self.student.id,
+                  'raw_score': '18.00', 'reason': 'Score entered from student grade view',
+                  'score_revision': None, 'item_revision': item.updated_at.isoformat()}
+        response = self.client.post('/api/grades/item-scores/batch/', {'changes': [change]}, format='json')
+        self.assertEqual(response.status_code, 200)
+        score = StudentGradeItemScore.objects.get(grade_item=item, student=self.student)
+        self.assertEqual(score.raw_score, Decimal('18.00'))
+        self.assertEqual(score.origin, StudentGradeItemScore.Origin.OVERRIDE)
+        self.assertEqual(score.override_reason, change['reason'])
+        change['raw_score'] = '17.00'
+        self.assertEqual(self.client.post('/api/grades/item-scores/batch/', {'changes': [change]}, format='json').status_code, 409)
+        score.refresh_from_db()
+        self.assertEqual(score.raw_score, Decimal('18.00'))
+
     def test_batch_score_changes_are_atomic_and_recompute_once_per_student_category(self):
         ScheduleStudent.objects.create(schedule=self.schedule_a, student=self.other_student)
         item = GradeItem.objects.create(
