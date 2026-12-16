@@ -166,11 +166,20 @@
   .students-overview__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .students-grade-summary { grid-template-columns: 1fr; }
   .students-grade-summary__periods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .students-class { gap: 12px; padding: 14px; border-radius: 12px; }
+  .students-class h2 { font-size: 18px; }
   .students-score-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .students-score-filters > :nth-child(n+3) { grid-column: 1 / -1; }
-  .students-academic__item { grid-template-columns: minmax(0, 1fr) minmax(76px, 110px); gap: 8px 12px; }
+  .students-score-editor { gap: 12px; }
+  .students-score-group h4 { font-size: 14px; }
+  .students-academic__item { grid-template-columns: minmax(0, 1fr) minmax(68px, 88px); gap: 6px 10px; padding: 9px 0; font-size: 14px; }
+  .students-academic__item > div { gap: 2px; }
+  .students-academic__item small { font-size: 11px; }
+  .students-academic__item input { max-width: 88px; min-height: 36px; padding: 6px 8px; }
   .students-academic__item > a { grid-column: 1 / -1; justify-self: start; }
-  .students-save-bar .button { min-height: 44px; }
+  .students-save-bar { gap: 6px 8px; padding: 9px; }
+  .students-save-bar .button,
+  .students-academic__actions .button { min-height: 38px; padding: 8px 11px; font-size: 13px; }
   .students-enrollments article { align-items: start; flex-direction: column; }
   .students-modules .student-module-access-section { padding: 14px; }
   .students-modules .student-module-access-list article { display: flex; }
