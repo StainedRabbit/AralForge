@@ -166,8 +166,12 @@
   .students-overview__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .students-grade-summary { grid-template-columns: 1fr; }
   .students-grade-summary__periods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .students-class { gap: 12px; padding: 14px; border-radius: 12px; }
+  .students-class { width: 100%; height: auto; min-height: 0; align-self: start; box-sizing: border-box; gap: 12px; padding: 14px; border-radius: 12px; }
   .students-class h2 { font-size: 18px; }
+  .students-grade-summary { gap: 10px; padding: 12px; }
+  .students-grade-summary__overall strong { font-size: 21px; }
+  .students-grade-summary__periods { gap: 8px; }
+  .students-grade-summary__periods > div { padding-inline-start: 8px; }
   .students-score-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .students-score-filters > :nth-child(n+3) { grid-column: 1 / -1; }
   .students-score-editor { gap: 12px; }
