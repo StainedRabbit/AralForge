@@ -10,6 +10,7 @@ export type NavItem = {
   label: string
   icon: IconName
   matchPrefixes?: string[]
+  href?: string
 }
 
 export type ThemeControls = {
@@ -138,12 +139,7 @@ export function Sidebar({
         <BrandMark homePath={items[0]?.to ?? '/'} inverted sidebar />
         <nav className="nav-list" aria-label="Primary">
           {items.map((item) => (
-            <NavEntry
-              badgePath={badgePath}
-              item={item}
-              key={item.to}
-              pendingCount={pendingCount}
-            />
+            <NavEntry badgePath={badgePath} item={item} key={item.to} pendingCount={pendingCount} />
           ))}
         </nav>
       </div>
@@ -360,7 +356,9 @@ export function MobileMoreSheet({ currentUser, items, onClose, onLogout, open, w
           <button aria-label="Close" className="icon-button" onClick={onClose} ref={closeRef} type="button"><Icon name="close" /></button>
         </div>
         <nav aria-label="More destinations" className="mobile-more__links">
-          {items.map((item) => <Link aria-current={matchesNavItem(location.pathname, item) ? 'page' : undefined} className={matchesNavItem(location.pathname, item) ? 'active' : ''} key={item.to} onClick={onClose} to={item.to}><Icon name={item.icon} /><span><strong>{item.label}</strong><small>Open {item.label.toLowerCase()}</small></span><Icon name="arrow-right" /></Link>)}
+          {items.map((item) => item.href
+            ? <a href={item.href} key={item.to}><Icon name={item.icon} /><span><strong>{item.label}</strong><small>Open {item.label.toLowerCase()}</small></span><Icon name="arrow-right" /></a>
+            : <Link aria-current={matchesNavItem(location.pathname, item) ? 'page' : undefined} className={matchesNavItem(location.pathname, item) ? 'active' : ''} key={item.to} onClick={onClose} to={item.to}><Icon name={item.icon} /><span><strong>{item.label}</strong><small>Open {item.label.toLowerCase()}</small></span><Icon name="arrow-right" /></Link>)}
         </nav>
         <AppearanceChoices themePreference={themePreference} onThemeChange={onThemeChange} themeSaving={themeSaving} themeError={themeError} />
         <button className="button button--secondary mobile-more__logout" onClick={onLogout} type="button"><Icon name="logout" /><span>Sign out</span></button>
@@ -378,6 +376,12 @@ function NavEntry({
   item: NavItem
   pendingCount: number
 }) {
+  if (item.href) {
+    return <a aria-label={item.label} className="nav-link" href={item.href} title={item.label}>
+      <Icon name={item.icon} />
+      <span>{item.label}</span>
+    </a>
+  }
   return (
     <NavLink
       aria-label={item.label}

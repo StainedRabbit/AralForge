@@ -57,6 +57,19 @@ test('multipart uploads reach the upstream without rebuilding their boundaries',
   assert.equal(response.status, 201)
 })
 
+test('Django admin pages and their static files reach the API service', async () => {
+  for (const path of ['/admin/', '/static/admin/css/base.css']) {
+    const response = await handleRequest(new Request(`https://aralforge.com${path}`), {
+      ASSETS: { fetch: async () => new Response('The SPA should not handle Django admin.') },
+      API_UPSTREAM_ORIGIN: env.API_UPSTREAM_ORIGIN,
+    }, async forwarded => {
+      assert.equal(forwarded.url, `${env.API_UPSTREAM_ORIGIN}${path}`)
+      return new Response(`admin:${path}`)
+    })
+    assert.equal(await response.text(), `admin:${path}`)
+  }
+})
+
 test('upstream redirects stay on the frontend and are not automatically followed', async () => {
   for (const [location, expected] of [
     ['https://api.example.test/api/download/?ready=1', 'https://aralforge.com/api/download/?ready=1'],

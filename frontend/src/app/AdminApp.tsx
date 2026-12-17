@@ -26,6 +26,7 @@ const nav: NavItem[] = [
   { to: '/admin', label: 'Overview', icon: 'dashboard' }, { to: '/admin/students', label: 'Students', icon: 'users' },
   { to: '/admin/classes', label: 'Classes', icon: 'calendar' }, { to: '/admin/modules', label: 'Modules', icon: 'module' },
   { to: '/admin/grades', label: 'Grades', icon: 'grade' },
+  { to: '/django-admin', href: '/admin/', label: 'Django admin', icon: 'shield' },
 ]
 const mobile: NavItem[] = [
   { to: '/admin', label: 'Home', icon: 'dashboard' },
@@ -37,6 +38,7 @@ const mobileMore: NavItem[] = [
   { to: '/admin/students', label: 'Students', icon: 'users' },
   { to: '/admin/attendance', label: 'Attendance', icon: 'check' },
   { to: '/admin/gradebook', label: 'Gradebook', icon: 'grade' },
+  { to: '/django-admin', href: '/admin/', label: 'Django admin', icon: 'shield' },
 ]
 
 const STUDENTS: WorkspaceResource[] = []

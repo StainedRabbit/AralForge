@@ -12,7 +12,10 @@ function unavailable(status, message) {
 
 export async function handleRequest(request, env, upstreamFetch = fetch) {
   const url = new URL(request.url)
-  if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) {
+  const isApiRequest = url.pathname === '/api' || url.pathname.startsWith('/api/')
+  const isDjangoAdminRequest = url.pathname === '/admin' || url.pathname.startsWith('/admin/')
+  const isDjangoAdminStaticRequest = url.pathname.startsWith('/static/admin/')
+  if (!isApiRequest && !isDjangoAdminRequest && !isDjangoAdminStaticRequest) {
     return env.ASSETS.fetch(request)
   }
 
