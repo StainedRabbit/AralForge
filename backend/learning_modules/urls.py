@@ -10,6 +10,7 @@ from .views import (
     ModuleActivityQuestionViewSet,
     ModuleActivitySubmissionViewSet,
     ModuleActivityViewSet,
+    GlobalQuizSubmissionAccessView,
     ModuleLessonAssetViewSet,
     ModuleLessonViewSet,
     ModuleLessonExampleViewSet,
@@ -44,6 +45,11 @@ router.register('topic-progress', ModuleTopicProgressViewSet, basename='module-t
 router.register('lesson-progress', ModuleLessonProgressViewSet, basename='module-lesson-progress')
 
 urlpatterns = [
+    path(
+        'quiz-submission-access/global/',
+        GlobalQuizSubmissionAccessView.as_view(),
+        name='global-quiz-submission-access',
+    ),
     path(
         'quiz-submission-access/students/<int:student_id>/',
         StudentQuizSubmissionAccessView.as_view(),

@@ -936,6 +936,13 @@ class StudentQuizSubmissionClosure(models.Model):
     )
 
 
+class GlobalQuizSubmissionAccess(models.Model):
+    """A single system-wide switch for online quiz submissions."""
+
+    is_closed = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class ModuleActivityAttemptReset(models.Model):
     """A new online-attempt window that leaves the student's history intact."""
 

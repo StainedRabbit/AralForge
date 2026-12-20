@@ -2072,7 +2072,6 @@ class LearningContextMainActivityApiTests(APITestCase):
             self.client.patch(path, {'submissions_closed': True}, format='json').status_code,
             403,
         )
-
         self.client.force_authenticate(self.teacher)
         current = self.client.get(path)
         self.assertEqual(current.status_code, 200, current.data)
@@ -2086,6 +2085,49 @@ class LearningContextMainActivityApiTests(APITestCase):
             ).status_code,
             404,
         )
+
+    def test_global_quiz_submission_switch_blocks_and_reopens_student_submissions(self):
+        path = '/api/modules/quiz-submission-access/global/'
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(
+            self.client.patch(path, {'submissions_closed': True}, format='json').status_code,
+            403,
+        )
+        admin = User.objects.create_user(
+            username='global-quiz-admin',
+            password='testpass123',
+            role=User.Role.ADMIN,
+        )
+        self.client.force_authenticate(admin)
+        stopped = self.client.patch(
+            path,
+            {'submissions_closed': True},
+            format='json',
+        )
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        self.assertIs(stopped.data['submissions_closed'], True)
+
+        self.client.force_authenticate(self.student)
+        blocked = self.client.post(
+            f'/api/modules/activities/{self.activity.id}/start-attempt/',
+            {'context_type': LearningContextType.CLASS, 'schedule': self.schedule_a.id},
+            format='json',
+        )
+        self.assertEqual(blocked.status_code, 403, blocked.data)
+        self.assertEqual(blocked.data['code'], 'quiz_submissions_closed')
+
+        self.client.force_authenticate(admin)
+        resumed = self.client.patch(path, {'submissions_closed': False}, format='json')
+        self.assertEqual(resumed.status_code, 200, resumed.data)
+        self.assertIs(resumed.data['submissions_closed'], False)
+        self.client.force_authenticate(self.student)
+        started = self.client.post(
+            f'/api/modules/activities/{self.activity.id}/start-attempt/',
+            {'context_type': LearningContextType.CLASS, 'schedule': self.schedule_a.id},
+            format='json',
+        )
+        self.assertEqual(started.status_code, 201, started.data)
 
     def test_quiz_submission_closure_preserves_drafts_and_scores_until_reopened(self):
         previous = self.create_attempt(schedule=self.schedule_a, score='1.00')

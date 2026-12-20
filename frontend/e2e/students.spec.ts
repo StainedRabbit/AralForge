@@ -11,6 +11,25 @@ async function openStudents(page: Page, username = 'e2e-teacher') {
   await expect(page.getByRole('heading', { name: 'Students' })).toBeVisible()
 }
 
+test('admin can stop and resume quiz submissions for every student', async ({ page }) => {
+  await openStudents(page, 'e2e-admin')
+  await page.goto('/admin')
+  const controls = page.locator('.section-block').filter({
+    has: page.getByRole('heading', { name: 'All student quiz submissions' }),
+  })
+  await expect(controls.getByText('Submissions are open for all students.')).toBeVisible()
+
+  page.once('dialog', (dialog) => dialog.accept())
+  await controls.getByRole('button', { name: 'Stop for all students' }).click()
+  await expect(controls.getByText('Submissions are stopped for all students.')).toBeVisible()
+  await expect(controls.getByText('Online quiz submissions are stopped for all students.')).toBeVisible()
+
+  page.once('dialog', (dialog) => dialog.accept())
+  await controls.getByRole('button', { name: 'Resume for all students' }).click()
+  await expect(controls.getByText('Submissions are open for all students.')).toBeVisible()
+  await expect(controls.getByText('Online quiz submissions have resumed for all students.')).toBeVisible()
+})
+
 test('student list keeps its row action without the Advanced tools view', async ({ page }) => {
   const requests: string[] = []
   page.on('request', (request) => requests.push(request.url()))

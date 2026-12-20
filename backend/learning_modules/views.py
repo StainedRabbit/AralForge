@@ -43,6 +43,7 @@ from .models import (
     ModuleActivityQuestion,
     ModuleActivityQuestionChoice,
     ModuleActivitySubmission,
+    GlobalQuizSubmissionAccess,
     ModuleLesson,
     ModuleLessonAsset,
     ModuleLessonExample,
@@ -177,7 +178,10 @@ def serialize_main_activity_editor_workspace(activity, request, *, include_link_
 
 
 def quiz_submissions_closed(student_id):
-    return StudentQuizSubmissionClosure.objects.filter(student_id=student_id).exists()
+    return (
+        GlobalQuizSubmissionAccess.objects.filter(pk=1, is_closed=True).exists()
+        or StudentQuizSubmissionClosure.objects.filter(student_id=student_id).exists()
+    )
 
 
 def require_open_quiz_submissions(student_id):
@@ -2581,6 +2585,27 @@ class StudentQuizSubmissionAccessView(APIView):
         else:
             StudentQuizSubmissionClosure.objects.filter(student=student).delete()
         return response.Response({'submissions_closed': closed})
+
+
+class GlobalQuizSubmissionAccessView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        return response.Response({
+            'submissions_closed': GlobalQuizSubmissionAccess.objects.filter(
+                pk=1,
+                is_closed=True,
+            ).exists(),
+        })
+
+    @transaction.atomic
+    def patch(self, request):
+        entry = StudentQuizSubmissionAccessSerializer(data=request.data)
+        entry.is_valid(raise_exception=True)
+        access, _ = GlobalQuizSubmissionAccess.objects.get_or_create(pk=1)
+        access.is_closed = entry.validated_data['submissions_closed']
+        access.save(update_fields=('is_closed', 'updated_at'))
+        return response.Response({'submissions_closed': access.is_closed})
 
 
 class StudentMainActivityAttemptResetView(APIView):

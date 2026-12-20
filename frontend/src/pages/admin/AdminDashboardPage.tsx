@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { AuthedRequest } from '../../app/types'
@@ -209,6 +209,7 @@ export function AdminDashboardPage({ api, currentUser }: { api: AuthedRequest; c
 
       {currentUser.role === 'ADMIN' ? (
         <>
+          <GlobalQuizSubmissionControl api={api} />
           <section className="section-block">
             <SectionHeading subtitle="Download a PostgreSQL backup and uploaded media as one ZIP. Backups expire after 24 hours." title="Full backup" />
             <div className="toolbar">
@@ -329,6 +330,77 @@ export function AdminDashboardPage({ api, currentUser }: { api: AuthedRequest; c
         )}
       </section>
     </Page>
+  )
+}
+
+function GlobalQuizSubmissionControl({ api }: { api: AuthedRequest }) {
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const path = '/modules/quiz-submission-access/global/'
+  const access = useQuery({
+    queryKey: ['global-quiz-submission-access'],
+    queryFn: ({ signal }) => api<{ submissions_closed: boolean }>(path, { signal }),
+  })
+  const update = useMutation({
+    mutationFn: (submissionsClosed: boolean) => api<{ submissions_closed: boolean }>(path, {
+      method: 'PATCH',
+      body: JSON.stringify({ submissions_closed: submissionsClosed }),
+    }),
+    onSuccess: (saved) => {
+      access.refetch()
+      setMessage(saved.submissions_closed
+        ? 'Online quiz submissions are stopped for all students.'
+        : 'Online quiz submissions have resumed for all students.')
+      setError('')
+    },
+    onError: (caughtError) => {
+      setError(toErrorMessage(caughtError))
+      setMessage('')
+    },
+  })
+
+  function changeAccess(submissionsClosed: boolean) {
+    const prompt = submissionsClosed
+      ? 'Stop online quiz submissions for all students? This also blocks submissions for quizzes in progress.'
+      : 'Resume online quiz submissions for all students?'
+    if (!window.confirm(prompt)) return
+    setMessage('')
+    setError('')
+    update.mutate(submissionsClosed)
+  }
+
+  return (
+    <section className="section-block">
+      <SectionHeading
+        subtitle="Pause or resume online quiz submissions for every student, including quizzes already in progress."
+        title="All student quiz submissions"
+      />
+      {access.isPending ? <p role="status">Checking quiz submission status...</p> : null}
+      {access.isError ? (
+        <StatusBanner tone="warning" title="Quiz status unavailable" message={toErrorMessage(access.error)} />
+      ) : null}
+      {access.data ? (
+        <div className="toolbar">
+          <span role="status">
+            {access.data.submissions_closed ? 'Submissions are stopped for all students.' : 'Submissions are open for all students.'}
+          </span>
+          <button
+            className={access.data.submissions_closed ? 'button button--secondary' : 'button button--danger'}
+            disabled={update.isPending}
+            onClick={() => changeAccess(!access.data?.submissions_closed)}
+            type="button"
+          >
+            {update.isPending
+              ? 'Saving...'
+              : access.data.submissions_closed
+                ? 'Resume for all students'
+                : 'Stop for all students'}
+          </button>
+        </div>
+      ) : null}
+      {message ? <p role="status">{message}</p> : null}
+      {error ? <StatusBanner tone="warning" title="Could not update quiz access" message={error} /> : null}
+    </section>
   )
 }
 
