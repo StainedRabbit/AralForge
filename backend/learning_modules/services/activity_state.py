@@ -49,7 +49,7 @@ def latest_activity_attempt_resets(activities, student, context_type, schedule):
     return latest
 
 
-def evaluate_main_activity_state(activity, attempts, attempt_reset=None):
+def evaluate_main_activity_state(activity, attempts, attempt_reset=None, *, submissions_closed=False):
     attempts = list(attempts)
     visible_attempts = [
         attempt for attempt in attempts
@@ -148,11 +148,14 @@ def evaluate_main_activity_state(activity, attempts, attempt_reset=None):
         'requirement_met': requirement_met,
         'paper_terminal': paper_terminal,
         'paper_attempt_id': paper_attempt.id if paper_attempt else None,
-        'can_start_attempt': not paper_terminal and active is None and attempts_remaining > 0,
+        'submissions_closed': submissions_closed,
+        'can_start_attempt': (
+            not submissions_closed and not paper_terminal and active is None and attempts_remaining > 0
+        ),
     }
 
 
-def activity_states_for_attempts(activities, attempts, attempt_resets=None):
+def activity_states_for_attempts(activities, attempts, attempt_resets=None, *, submissions_closed=False):
     attempts_by_activity = {}
     for attempt in attempts:
         attempts_by_activity.setdefault(attempt.activity_id, []).append(attempt)
@@ -161,6 +164,7 @@ def activity_states_for_attempts(activities, attempts, attempt_resets=None):
             activity,
             attempts_by_activity.get(activity.id, []),
             (attempt_resets or {}).get(activity.id),
+            submissions_closed=submissions_closed,
         )
         for activity in activities
     ]

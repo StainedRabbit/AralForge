@@ -474,6 +474,7 @@ export type MainActivityState = {
   requirement_met: boolean
   paper_terminal: boolean
   paper_attempt_id: number | null
+  submissions_closed: boolean
   can_start_attempt: boolean
 }
 

@@ -44,10 +44,13 @@ export default defineConfig(({ command, mode }) => {
     plugins: [react()],
     server: {
       proxy: {
-        '/admin': {
-          target: env.API_UPSTREAM_ORIGIN || 'http://127.0.0.1:8000',
-          changeOrigin: true,
-        },
+        // Playwright opens the teacher workspace under /admin.
+        ...(mode === 'e2e' ? {} : {
+          '/admin': {
+            target: env.API_UPSTREAM_ORIGIN || 'http://127.0.0.1:8000',
+            changeOrigin: true,
+          },
+        }),
         '/static/admin': {
           target: env.API_UPSTREAM_ORIGIN || 'http://127.0.0.1:8000',
           changeOrigin: true,

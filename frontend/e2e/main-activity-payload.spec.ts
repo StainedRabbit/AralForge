@@ -54,6 +54,47 @@ test('module workspace uses attempt summaries and hydrates only the opened attem
   expect(hydrationRequests).toHaveLength(1)
 })
 
+test('closing quiz submissions stops a student with an already-open attempt', async ({ page, request }) => {
+  const target = await signInAndFindTarget(page)
+  await page.goto(`/modules/${target.module}?topic=${target.topic}&lesson=${target.lesson}&context=PERSONAL`)
+  const quiz = page.locator('#main-activity')
+  const answer = quiz.getByLabel('Answer for Question 1')
+  await expect(answer).toHaveValue('The saved draft')
+  await quiz.getByRole('button', { name: 'Review and submit' }).click()
+
+  const login = await request.post('/api/auth/token/', {
+    data: { username: 'e2e-teacher', password: 'e2e-password' },
+  })
+  expect(login.ok()).toBeTruthy()
+  const { access } = await login.json()
+  const accessPath = `/api/modules/quiz-submission-access/students/${target.attempt.student}/`
+  const changeAccess = async (closed: boolean) => {
+    const response = await request.patch(accessPath, {
+      data: { submissions_closed: closed },
+      headers: { Authorization: `Bearer ${access}` },
+    })
+    expect(response.ok()).toBeTruthy()
+  }
+
+  await changeAccess(true)
+  try {
+    const rejected = page.waitForResponse((response) =>
+      response.url().includes('/submit/') && response.status() === 403,
+    )
+    await quiz.getByRole('button', { name: 'Confirm submission' }).click()
+    expect(await (await rejected).json()).toMatchObject({ code: 'quiz_submissions_closed' })
+    await expect(quiz.getByText('Quiz submissions are closed for your account.')).toBeVisible()
+    await expect(quiz.getByRole('button', { name: 'Confirm submission' })).toHaveCount(0)
+    await expect(answer).toHaveValue('The saved draft')
+  } finally {
+    await changeAccess(false)
+  }
+
+  await page.reload()
+  await expect(quiz.getByRole('button', { name: 'Review and submit' })).toBeVisible()
+  await expect(answer).toHaveValue('The saved draft')
+})
+
 test('persistent CSRF failure keeps quiz answers and the student signed in', async ({ page }) => {
   const target = await signInAndFindTarget(page)
   await page.goto(`/modules/${target.module}?topic=${target.topic}&lesson=${target.lesson}&context=PERSONAL`)

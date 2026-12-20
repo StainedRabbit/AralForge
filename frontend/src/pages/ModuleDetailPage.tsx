@@ -805,11 +805,14 @@ function StudentLessonReader({
     (attempt) => attempt.id === mainActivityState?.active_attempt_id,
   )
   const attemptsRemaining = mainActivityState?.attempts_remaining ?? 0
+  const quizSubmissionsClosed = Boolean(mainActivityState?.submissions_closed)
   const bestMainActivityAttempt = submittedMainActivityAttempts.find(
     (attempt) => attempt.id === mainActivityState?.best_attempt_id,
   ) ?? null
   const mainActivityStatus = mainActivity
-    ? mainActivityState?.paper_terminal
+    ? quizSubmissionsClosed
+      ? 'Submissions closed'
+      : mainActivityState?.paper_terminal
       ? 'Paper submitted'
       : mainActivityReviewUnlocked
       ? mainActivityState?.reset_applied && attemptsRemaining > 0
@@ -1034,7 +1037,9 @@ function StudentLessonReader({
               {bestMainActivityAttempt
                 ? `Best score: ${mainActivityState?.best_grade}% (${bestMainActivityAttempt.score}/${bestMainActivityAttempt.max_score}). `
                 : ''}
-              {mainActivityReviewUnlocked
+              {quizSubmissionsClosed
+                ? 'Online submissions are closed for your account.'
+                : mainActivityReviewUnlocked
                 ? mainActivity.passing_score !== null && !mainActivityPassed
                   ? 'All attempts are complete. Review the corrections; the passing score was not reached.'
                   : 'Review the answers, then try the optional challenge.'

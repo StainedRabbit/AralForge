@@ -51,6 +51,7 @@ from .models import (
     ModuleProgress,
     ModuleTopic,
     ModuleTopicProgress,
+    StudentQuizSubmissionClosure,
     active_module_access_filter,
     add_calendar_months,
     module_enrollment_filter,
@@ -175,6 +176,23 @@ def serialize_main_activity_editor_workspace(activity, request, *, include_link_
     return result
 
 
+def quiz_submissions_closed(student_id):
+    return StudentQuizSubmissionClosure.objects.filter(student_id=student_id).exists()
+
+
+def require_open_quiz_submissions(student_id):
+    if quiz_submissions_closed(student_id):
+        raise PermissionDenied({
+            'detail': 'Quiz submissions are closed for your account.',
+            'code': 'quiz_submissions_closed',
+        })
+
+
+def quiz_student_for_update(student_id):
+    # Order the staff toggle, new attempts, and final submissions on the same row.
+    return User.objects.select_for_update(no_key=True).filter(pk=student_id)
+
+
 def serialize_attempt_with_state(attempt, request, *, created=False):
     context_attempts = ModuleActivityAttempt.objects.filter(
         activity=attempt.activity,
@@ -197,6 +215,7 @@ def serialize_attempt_with_state(attempt, request, *, created=False):
             attempt.activity,
             context_attempts,
             attempt_reset,
+            submissions_closed=quiz_submissions_closed(attempt.student_id),
         ),
         'created': created,
     }
@@ -613,7 +632,12 @@ class ModuleViewSet(viewsets.ModelViewSet):
                 'lesson_progress': ModuleLessonProgressSerializer(lesson_progress, many=True, context=context).data,
                 'activity_attempts': ModuleActivityAttemptSummarySerializer(attempts, many=True, context=context).data,
                 'activity_states': (
-                    activity_states_for_attempts(activities, attempts, attempt_resets)
+                    activity_states_for_attempts(
+                        activities,
+                        attempts,
+                        attempt_resets,
+                        submissions_closed=quiz_submissions_closed(request.user.pk),
+                    )
                     if not request.user.is_admin_teacher else []
                 ),
                 'learning_context': {
@@ -1595,6 +1619,8 @@ class ModuleActivityViewSet(viewsets.ModelViewSet):
         if request.user.is_admin_teacher:
             raise PermissionDenied('Teacher preview does not create student attempts.')
 
+        quiz_student_for_update(request.user.pk).get()
+        require_open_quiz_submissions(request.user.pk)
         activity = ModuleActivity.objects.select_for_update(of=('self',)).select_related(
             'module', 'lesson', 'lesson__topic',
         ).get(pk=self.get_object().pk)
@@ -1730,7 +1756,12 @@ class ModuleActivityViewSet(viewsets.ModelViewSet):
                 'schedule': schedule.id if not request.user.is_admin_teacher and schedule else None,
                 },
                 'activity_state': (
-                    evaluate_main_activity_state(activity, attempts, attempt_reset)
+                    evaluate_main_activity_state(
+                        activity,
+                        attempts,
+                        attempt_reset,
+                        submissions_closed=quiz_submissions_closed(request.user.pk),
+                    )
                     if not request.user.is_admin_teacher else None
                 ),
                 'legacy_history_count': ModuleActivityAttempt.objects.filter(
@@ -2018,9 +2049,14 @@ class ModuleActivityAttemptViewSet(viewsets.ModelViewSet):
     @decorators.action(detail=True, methods=['post'])
     @transaction.atomic
     def submit(self, request, pk=None):
-        attempt = self.get_locked_attempt()
-        if request.user.is_admin_teacher or attempt.student_id != request.user.id:
+        if request.user.is_admin_teacher:
             raise PermissionDenied('Students can only submit their own attempts.')
+        quiz_student_for_update(request.user.pk).get()
+        attempt = self.get_locked_attempt()
+        if attempt.student_id != request.user.pk:
+            raise PermissionDenied('Students can only submit their own attempts.')
+        if attempt.status == ModuleActivityAttempt.Status.IN_PROGRESS:
+            require_open_quiz_submissions(request.user.pk)
         if (
             attempt.submission_method == ModuleActivityAttempt.SubmissionMethod.ONLINE
             and ModuleActivityAttempt.objects.filter(
@@ -2294,9 +2330,25 @@ class ModuleActivitySubmissionViewSet(viewsets.ModelViewSet):
             ),
         ).distinct()
 
+    def require_submission_access(self, activity):
+        if (
+            not self.request.user.is_admin_teacher
+            and activity.activity_type == ModuleActivity.ActivityType.INTERACTIVE
+        ):
+            quiz_student_for_update(self.request.user.pk).get()
+            require_open_quiz_submissions(self.request.user.pk)
+
+    @transaction.atomic
     def perform_create(self, serializer):
+        self.require_submission_access(serializer.validated_data['activity'])
         student = serializer.validated_data.get('student', self.request.user)
         serializer.save(student=student)
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        activity = serializer.instance.activity
+        self.require_submission_access(serializer.validated_data.get('activity', activity))
+        serializer.save()
 
     @decorators.action(
         detail=True,
@@ -2505,6 +2557,30 @@ class MainActivityAttemptResetView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
         return response.Response(summary)
+
+
+class StudentQuizSubmissionAccessSerializer(serializers.Serializer):
+    submissions_closed = serializers.BooleanField()
+
+
+class StudentQuizSubmissionAccessView(APIView):
+    permission_classes = [IsAdminTeacher]
+
+    def get(self, request, student_id):
+        get_object_or_404(User, pk=student_id, role=User.Role.STUDENT)
+        return response.Response({'submissions_closed': quiz_submissions_closed(student_id)})
+
+    @transaction.atomic
+    def patch(self, request, student_id):
+        entry = StudentQuizSubmissionAccessSerializer(data=request.data)
+        entry.is_valid(raise_exception=True)
+        student = get_object_or_404(quiz_student_for_update(student_id), role=User.Role.STUDENT)
+        closed = entry.validated_data['submissions_closed']
+        if closed:
+            StudentQuizSubmissionClosure.objects.get_or_create(student=student)
+        else:
+            StudentQuizSubmissionClosure.objects.filter(student=student).delete()
+        return response.Response({'submissions_closed': closed})
 
 
 class StudentMainActivityAttemptResetView(APIView):

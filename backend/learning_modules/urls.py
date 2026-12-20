@@ -20,6 +20,7 @@ from .views import (
     ModuleTopicViewSet,
     ModuleViewSet,
     StudentMainActivityAttemptResetView,
+    StudentQuizSubmissionAccessView,
 )
 
 app_name = 'learning_modules'
@@ -43,6 +44,11 @@ router.register('topic-progress', ModuleTopicProgressViewSet, basename='module-t
 router.register('lesson-progress', ModuleLessonProgressViewSet, basename='module-lesson-progress')
 
 urlpatterns = [
+    path(
+        'quiz-submission-access/students/<int:student_id>/',
+        StudentQuizSubmissionAccessView.as_view(),
+        name='student-quiz-submission-access',
+    ),
     path('attempt-resets/main-activity/', MainActivityAttemptResetView.as_view(), name='main-activity-attempt-reset'),
     path(
         'attempt-resets/students/<int:student_id>/',

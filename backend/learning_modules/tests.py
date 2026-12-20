@@ -2063,6 +2063,158 @@ class LearningContextMainActivityApiTests(APITestCase):
             submitted_at=timezone.now(),
         )
 
+    def test_student_cannot_change_quiz_submission_access(self):
+        path = f'/api/modules/quiz-submission-access/students/{self.student.id}/'
+        self.client.force_authenticate(self.student)
+
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(
+            self.client.patch(path, {'submissions_closed': True}, format='json').status_code,
+            403,
+        )
+
+        self.client.force_authenticate(self.teacher)
+        current = self.client.get(path)
+        self.assertEqual(current.status_code, 200, current.data)
+        self.assertIs(current.data['submissions_closed'], False)
+        self.assertEqual(self.client.patch(path, {}, format='json').status_code, 400)
+        self.assertEqual(
+            self.client.patch(
+                f'/api/modules/quiz-submission-access/students/{self.teacher.id}/',
+                {'submissions_closed': True},
+                format='json',
+            ).status_code,
+            404,
+        )
+
+    def test_quiz_submission_closure_preserves_drafts_and_scores_until_reopened(self):
+        previous = self.create_attempt(schedule=self.schedule_a, score='1.00')
+        ScheduleStudent.objects.create(schedule=self.schedule_b, student=self.other_student)
+        ModuleAccess.objects.create(
+            access_type=ModuleAccess.AccessType.ENROLLED,
+            activated_by=self.teacher,
+            module=self.module,
+            student=self.other_student,
+        )
+        access_path = f'/api/modules/quiz-submission-access/students/{self.student.id}/'
+        activity_path = f'/api/modules/activities/{self.activity.id}/'
+        context_a = f'?schedule={self.schedule_a.id}'
+        context_b = f'?schedule={self.schedule_b.id}'
+        self.client.force_authenticate(self.student)
+        started = self.client.post(f'{activity_path}start-attempt/{context_a}', {}, format='json')
+        self.assertEqual(started.status_code, 201, started.data)
+        attempt = started.data['attempt']
+        attempt_path = f"/api/modules/activity-attempts/{attempt['id']}/"
+        saved = self.client.patch(
+            f'{attempt_path}draft/{context_a}',
+            {
+                'base_revision': attempt['draft_revision'],
+                'answers': {str(self.question.id): {'text_answer': 'class'}},
+            },
+            format='json',
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+        submit_payload = {'draft_revision': saved.data['draft_revision']}
+
+        self.client.force_authenticate(self.teacher)
+        closed = self.client.patch(access_path, {'submissions_closed': True}, format='json')
+        self.assertEqual(closed.status_code, 200, closed.data)
+        self.assertIs(closed.data['submissions_closed'], True)
+        self.assertIs(self.client.get(access_path).data['submissions_closed'], True)
+
+        self.client.force_authenticate(self.student)
+        for context in (context_a, context_b):
+            blocked_start = self.client.post(f'{activity_path}start-attempt/{context}', {}, format='json')
+            self.assertEqual(blocked_start.status_code, 403, blocked_start.data)
+            self.assertEqual(blocked_start.data['code'], 'quiz_submissions_closed')
+        blocked_submit = self.client.post(
+            f'{attempt_path}submit/{context_a}', submit_payload, format='json',
+        )
+        self.assertEqual(blocked_submit.status_code, 403, blocked_submit.data)
+        self.assertEqual(blocked_submit.data['code'], 'quiz_submissions_closed')
+        blocked_direct_submission = self.client.post(
+            '/api/modules/submissions/',
+            {'activity': self.activity.id, 'student': self.student.id, 'text_answer': 'class'},
+            format='json',
+        )
+        self.assertEqual(blocked_direct_submission.status_code, 403, blocked_direct_submission.data)
+        self.assertEqual(blocked_direct_submission.data['code'], 'quiz_submissions_closed')
+
+        module_workspace = self.client.get(
+            f'/api/modules/modules/{self.module.id}/workspace/{context_a}&view=state',
+        )
+        self.assertEqual(module_workspace.status_code, 200, module_workspace.data)
+        state = module_workspace.data['activity_states'][0]
+        self.assertIs(state['submissions_closed'], True)
+        self.assertIs(state['can_start_attempt'], False)
+        self.assertEqual(state['best_attempt_id'], previous.id)
+        self.assertEqual(state['submitted_count'], 1)
+        self.assertEqual(state['active_attempt_id'], attempt['id'])
+
+        attempt_record = ModuleActivityAttempt.objects.get(pk=attempt['id'])
+        self.assertEqual(attempt_record.status, ModuleActivityAttempt.Status.IN_PROGRESS)
+        self.assertEqual(attempt_record.draft_revision, saved.data['draft_revision'])
+        self.assertEqual(attempt_record.draft_answers[str(self.question.id)]['text_answer'], 'class')
+        self.assertFalse(
+            ModuleActivityAttempt.objects.filter(student=self.student, schedule=self.schedule_b).exists(),
+        )
+
+        self.client.force_authenticate(self.other_student)
+        unaffected = self.client.post(f'{activity_path}start-attempt/{context_b}', {}, format='json')
+        self.assertEqual(unaffected.status_code, 201, unaffected.data)
+        self.assertIs(unaffected.data['state']['submissions_closed'], False)
+
+        self.client.force_authenticate(self.teacher)
+        reopened = self.client.patch(access_path, {'submissions_closed': False}, format='json')
+        self.assertEqual(reopened.status_code, 200, reopened.data)
+        self.assertIs(reopened.data['submissions_closed'], False)
+
+        self.client.force_authenticate(self.student)
+        activity_workspace = self.client.get(f'{activity_path}workspace/{context_b}&view=state')
+        self.assertEqual(activity_workspace.status_code, 200, activity_workspace.data)
+        self.assertIs(activity_workspace.data['activity_state']['can_start_attempt'], True)
+        self.assertIs(activity_workspace.data['activity_state']['submissions_closed'], False)
+        submitted = self.client.post(f'{attempt_path}submit/{context_a}', submit_payload, format='json')
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(submitted.data['attempt']['status'], ModuleActivityAttempt.Status.SUBMITTED)
+        self.assertEqual(Decimal(submitted.data['attempt']['score']), Decimal('1.00'))
+        previous.refresh_from_db()
+        self.assertEqual(previous.status, ModuleActivityAttempt.Status.SUBMITTED)
+        self.assertEqual(previous.score, Decimal('1.00'))
+        self.assertEqual(
+            self.client.post(f'{activity_path}start-attempt/{context_b}', {}, format='json').status_code,
+            201,
+        )
+
+    def test_quiz_submission_closure_applies_to_personal_study(self):
+        personal_student = self.other_student
+        ModuleAccess.objects.create(
+            access_type=ModuleAccess.AccessType.ADVANCE_STUDY,
+            activated_by=self.teacher,
+            expires_at=timezone.now() + timezone.timedelta(days=30),
+            module=self.module,
+            student=personal_student,
+        )
+        self.client.force_authenticate(self.teacher)
+        closed = self.client.patch(
+            f'/api/modules/quiz-submission-access/students/{personal_student.id}/',
+            {'submissions_closed': True},
+            format='json',
+        )
+        self.assertEqual(closed.status_code, 200, closed.data)
+
+        self.client.force_authenticate(personal_student)
+        activity_path = f'/api/modules/activities/{self.activity.id}/'
+        blocked = self.client.post(
+            f'{activity_path}start-attempt/', {'context_type': LearningContextType.PERSONAL}, format='json',
+        )
+        self.assertEqual(blocked.status_code, 403, blocked.data)
+        self.assertEqual(blocked.data['code'], 'quiz_submissions_closed')
+        workspace = self.client.get(f'{activity_path}workspace/?context=PERSONAL&view=state')
+        self.assertEqual(workspace.status_code, 200, workspace.data)
+        self.assertIs(workspace.data['activity_state']['submissions_closed'], True)
+        self.assertIs(workspace.data['activity_state']['can_start_attempt'], False)
+
     def test_module_workspace_scopes_attempts_and_returns_context_metadata(self):
         attempt_a = self.create_attempt(schedule=self.schedule_a)
         self.create_attempt(schedule=self.schedule_b)

@@ -925,6 +925,17 @@ class ModuleActivityAttempt(models.Model):
         super().save(*args, **kwargs)
 
 
+class StudentQuizSubmissionClosure(models.Model):
+    """Stops online quiz submissions for one student until reopened."""
+
+    student = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name='quiz_submission_closure',
+    )
+
+
 class ModuleActivityAttemptReset(models.Model):
     """A new online-attempt window that leaves the student's history intact."""
 

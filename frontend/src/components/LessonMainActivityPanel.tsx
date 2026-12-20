@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { isCsrfValidationError } from '../api'
+import { ApiError, isCsrfValidationError } from '../api'
 import type { AuthedRequest, RouteData } from '../app/types'
 import type {
   ModuleActivity,
@@ -8,6 +8,7 @@ import type {
   ModuleActivityAttempt,
   MainActivityAttemptResponse,
   MainActivityDraftSaveResponse,
+  MainActivityState,
   ModuleActivityQuestion,
 } from '../types'
 import { numeric, toErrorMessage } from '../utils/format'
@@ -23,6 +24,12 @@ export type ActivityDraft = {
 
 type LegacyHistoryPayload = {
   attempts: ModuleActivityAttempt[]
+}
+
+function isQuizSubmissionClosed(error: unknown) {
+  return error instanceof ApiError && error.status === 403 &&
+    error.data !== null && typeof error.data === 'object' &&
+    'code' in error.data && error.data.code === 'quiz_submissions_closed'
 }
 
 export function LessonMainActivityPanel({
@@ -50,8 +57,12 @@ export function LessonMainActivityPanel({
   const serverState = activity
     ? data.activityStates.find((state) => state.activity === activity.id) ?? null
     : null
-  const [responseState, setResponseState] = useState(serverState)
-  const activityState = responseState?.activity === activity?.id ? responseState : serverState
+  const [attemptResponse, setAttemptResponse] = useState<{
+    previousState: MainActivityState | null
+    state: MainActivityState
+  } | null>(null)
+  const activityState = attemptResponse?.previousState === serverState &&
+    attemptResponse.state.activity === activity?.id ? attemptResponse.state : serverState
   const learningContext = data.learningContext
   const contextQuery = learningContext?.context_type === 'CLASS' && learningContext.schedule
     ? `?schedule=${learningContext.schedule}`
@@ -104,14 +115,14 @@ export function LessonMainActivityPanel({
     [activity?.id, displayAttempt, liveQuestions],
   )
   const canStartAttempt = Boolean(activityState?.can_start_attempt)
+  const submissionsClosed = Boolean(activityState?.submissions_closed)
   const passed = Boolean(activityState?.passed)
   const attemptsCompletedWithoutPassing = Boolean(
     activity?.passing_score !== null && !passed &&
       activityState && cycleSubmittedCount >= attemptLimit,
   )
   const legacyHistoryCount = activity ? data.legacyHistoryCounts[activity.id] ?? 0 : 0
-  const canStartNewAttempt = Boolean(activityState?.can_start_attempt)
-  const shouldOfferNewAttempt = canStartNewAttempt && Boolean(
+  const shouldOfferNewAttempt = canStartAttempt && Boolean(
     activityState?.reset_applied
       ? attempts.length > 0 && !activityState.active_attempt_id
       : activeAttemptSummary?.is_submitted && !reviewUnlocked,
@@ -192,10 +203,20 @@ export function LessonMainActivityPanel({
       }),
     })
     const attempt = result.attempt
-    setResponseState(result.state)
+    setAttemptResponse({ previousState: serverState, state: result.state })
     setHydratedAttempts((current) => ({ ...current, [attempt.id]: attempt }))
     setActiveAttemptId(attempt.id)
     return attempt
+  }
+
+  async function refreshClosedQuiz() {
+    if (activityState) {
+      setAttemptResponse({
+        previousState: serverState,
+        state: { ...activityState, submissions_closed: true, can_start_attempt: false },
+      })
+    }
+    await onSubmitted().catch(() => undefined)
   }
 
   async function startNewAttempt() {
@@ -206,6 +227,10 @@ export function LessonMainActivityPanel({
       setActiveAttemptId(attempt.id)
       await onSubmitted()
     } catch (caughtError) {
+      if (isQuizSubmissionClosed(caughtError)) {
+        await refreshClosedQuiz()
+        return
+      }
       setMessageTone('error')
       setMessage(toErrorMessage(caughtError))
     } finally {
@@ -219,6 +244,7 @@ export function LessonMainActivityPanel({
     draftRevision: number,
   ) {
     event.preventDefault()
+    if (submissionsClosed) return
     if (!questions.length) {
       setMessageTone('error')
       setMessage('This activity has no questions yet.')
@@ -250,7 +276,7 @@ export function LessonMainActivityPanel({
         },
       )
       const submittedAttempt = result.attempt
-      setResponseState(result.state)
+      setAttemptResponse({ previousState: serverState, state: result.state })
       setHydratedAttempts((current) => ({
         ...current,
         [submittedAttempt.id]: submittedAttempt,
@@ -260,6 +286,10 @@ export function LessonMainActivityPanel({
       setMessage('Quiz submitted.')
       await onSubmitted()
     } catch (caughtError) {
+      if (isQuizSubmissionClosed(caughtError)) {
+        await refreshClosedQuiz()
+        return
+      }
       setSubmissionFailed(true)
       setMessageTone('error')
       setMessage(
@@ -310,12 +340,12 @@ export function LessonMainActivityPanel({
               {learningContext.label}
             </span>
           ) : null}
-          <span className={bestAttempt ? 'status-pill status-pill--success' : 'status-pill'}>
+          {bestAttempt || !submissionsClosed ? <span className={bestAttempt ? 'status-pill status-pill--success' : 'status-pill'}>
             <Icon name={bestAttempt ? 'check' : 'activity'} />
             {bestAttempt
               ? `Best ${activityState?.best_grade}% · ${numeric(bestAttempt.score)}/${numeric(bestAttempt.max_score)}`
               : `${attemptsRemaining} attempt${attemptsRemaining === 1 ? '' : 's'} left`}
-          </span>
+          </span> : null}
           {activeAttemptSummary && !activeAttemptSummary.is_submitted ? (
             <span className="status-pill">
               {activityState?.reset_applied && !activityState.active_attempt_is_in_cycle
@@ -343,7 +373,7 @@ export function LessonMainActivityPanel({
           {shouldOfferNewAttempt ? (
             <button
               className="button button--secondary button--compact"
-              disabled={saving || !canStartNewAttempt}
+              disabled={saving}
               onClick={() => void startNewAttempt()}
               type="button"
             >
@@ -353,6 +383,13 @@ export function LessonMainActivityPanel({
           ) : null}
         </div>
       </div>
+
+      {submissionsClosed ? (
+        <div className="inline-alert" role="status">
+          <Icon name="warning" />
+          <span>Quiz submissions are closed for your account.</span>
+        </div>
+      ) : null}
 
       {message ? (
         <div className="inline-alert" role={messageTone === 'error' ? 'alert' : 'status'}>
@@ -370,7 +407,7 @@ export function LessonMainActivityPanel({
                 ? `${cycleSubmittedCount} of ${attemptLimit} fresh attempts submitted`
                 : `${submittedAttempts.length} of ${attemptLimit} attempts submitted`}</h3>
             </div>
-            <span className="status-pill">{attemptsRemaining} remaining</span>
+            {!submissionsClosed ? <span className="status-pill">{attemptsRemaining} remaining</span> : null}
           </div>
           <div className="activity-attempt-history__list">
             {attempts.map((attempt) => (
@@ -442,7 +479,7 @@ export function LessonMainActivityPanel({
         </section>
       ) : null}
 
-      {bestAttempt && !reviewUnlocked ? (
+      {bestAttempt && !reviewUnlocked && !submissionsClosed ? (
         <div className="inline-alert">
           <Icon name="activity" />
           <span>
@@ -494,12 +531,12 @@ export function LessonMainActivityPanel({
           displayAttempt={displayAttempt}
           initialDrafts={initialDrafts}
           key={`${displayAttempt.id}-${questions.map((question) => question.id).join('-')}`}
-          locked={false}
           onSubmit={submitActivity}
           onSaveDraft={saveDisplayedAttemptDraft}
           questions={questions}
           reviewUnlocked={reviewUnlocked}
           saving={saving}
+          submissionsClosed={submissionsClosed}
           submissionFailed={submissionFailed}
         />
       ) : null}
@@ -511,18 +548,17 @@ function ActivityQuestionForm({
   data,
   displayAttempt,
   initialDrafts,
-  locked,
   onSubmit,
   onSaveDraft,
   questions,
   reviewUnlocked,
   saving,
+  submissionsClosed,
   submissionFailed,
 }: {
   data: RouteData
   displayAttempt: ModuleActivityAttempt
   initialDrafts: Record<number, ActivityDraft>
-  locked: boolean
   onSubmit: (
     event: FormEvent<HTMLFormElement>,
     drafts: Record<number, ActivityDraft>,
@@ -535,6 +571,7 @@ function ActivityQuestionForm({
   questions: ModuleActivityQuestion[]
   reviewUnlocked: boolean
   saving: boolean
+  submissionsClosed: boolean
   submissionFailed: boolean
 }) {
   const [drafts, setDrafts] = useState(initialDrafts)
@@ -590,10 +627,10 @@ function ActivityQuestionForm({
       firstRender.current = false
       return
     }
-    if (displayAttempt.is_submitted || locked || saving) return
+    if (displayAttempt.is_submitted || saving) return
     const timer = window.setTimeout(() => void persistDraftChanges(drafts), 800)
     return () => window.clearTimeout(timer)
-  }, [displayAttempt.is_submitted, draftSignature, drafts, locked, persistDraftChanges, saving])
+  }, [displayAttempt.is_submitted, draftSignature, drafts, persistDraftChanges, saving])
 
   function updateDraft(questionId: number, draft: ActivityDraft) {
     setDraftStatus('unsaved')
@@ -604,12 +641,12 @@ function ActivityQuestionForm({
     <form
       className="lesson-main-activity__questions"
       onSubmit={(event) => {
+        event.preventDefault()
+        if (submissionsClosed || displayAttempt.is_submitted || saving) return
         if (!showSubmissionReview) {
-          event.preventDefault()
           setShowSubmissionReview(true)
           return
         }
-        event.preventDefault()
         void saveQueue.current
           .catch(() => undefined)
           .then(() => onSubmit(event, drafts, revisionRef.current))
@@ -672,11 +709,11 @@ function ActivityQuestionForm({
           number={index + 1}
           onChange={(draft) => updateDraft(question.id, draft)}
           question={question}
-          readonly={displayAttempt.is_submitted || locked || saving}
+          readonly={displayAttempt.is_submitted || saving}
           reviewUnlocked={reviewUnlocked}
         />
       ))}
-      {!displayAttempt.is_submitted && !locked ? (
+      {!displayAttempt.is_submitted && !submissionsClosed ? (
         showSubmissionReview ? (
           <section className="activity-submission-review" aria-label="Submission review">
             <div>

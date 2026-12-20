@@ -786,6 +786,9 @@ test('starts, resumes, continues, and reviews lessons from module pages', async 
   await progressPromise
   await expect(page.getByText('Current', { exact: true }).first()).toBeVisible()
 
+  await page.getByRole('button', { name: 'Module Contents', exact: true }).first().click()
+  await page.getByRole('button', { name: /Resume Lesson.*Resume Review/ }).click()
+
   completionPromise = page.waitForResponse(
     (response) => response.url().includes('/api/modules/lesson-progress/') && response.request().method() === 'PATCH',
   )

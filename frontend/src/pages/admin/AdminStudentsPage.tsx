@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { Link, Navigate, Route, Routes, useBlocker, useParams, useSearchParams } from 'react-router-dom'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, asArray } from '../../api'
 import type { AuthedRequest, RouteData } from '../../app/types'
 import type { ApiList, CursorPage, ScheduleStudent, StudentProfile, SubjectSchedule, User } from '../../types'
@@ -282,9 +282,8 @@ function StudentDetail({ api, data, initial, initialTab, onSaved }: { api: Authe
     queryClient.setQueryData(queryKeys.resource(path), savedProfile ?? { ...profile, user_detail: savedUser ?? user })
     await onSaved()
   }
-  const tabs = data.currentUser?.role === 'ADMIN'
-    ? ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules', 'Attempts']
-    : ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules']
+  const tabs = ['Overview', 'Grades', 'Details', 'Enrollments', 'Modules', 'Attempts']
+  const studentName = fullRecordName(user ?? null) || profile.student_number
   return <>
     <div className="students-identity"><div className="students-avatar"><Icon name="users" /></div><div><StudentName profile={profile} /><p>{profile.student_number}</p></div></div>
     <StudentTabs id={tabsId} label="Student detail sections" tabs={tabs} value={tab} onChange={(next) => { if (next !== tab && !canLeave()) return false; setTab(next) }} />
@@ -298,7 +297,10 @@ function StudentDetail({ api, data, initial, initialTab, onSaved }: { api: Authe
       {data.currentUser?.role === 'ADMIN' ? <StudentPasswordReset key={profile.student_number} api={api} profile={profile} onSaved={async () => { await onSaved(); await detail.refetch() }} /> : null}
     </div> : tab === 'Enrollments' ? <StudentEnrollments api={api} studentId={profile.user} onSaved={onSaved} />
       : tab === 'Modules' ? <StudentResources api={api} data={data}>{(resources) => <StudentModules api={api} data={resources} profile={profile} onSaved={onSaved} />}</StudentResources>
-        : <StudentAttemptReset api={api} studentId={profile.user} studentName={fullRecordName(user) || profile.student_number} />}
+        : <div className="students-attempts">
+          <StudentQuizSubmissionAccess api={api} studentId={profile.user} studentName={studentName} />
+          {data.currentUser?.role === 'ADMIN' ? <StudentAttemptReset api={api} studentId={profile.user} studentName={studentName} /> : null}
+        </div>}
     </div>
   </>
 }
@@ -351,6 +353,57 @@ function StudentModules({ api, data, profile, onSaved }: { api: AuthedRequest; d
   useEffect(() => () => report(id, null), [id, report])
   return <ManageStudentModulesDialog api={api} data={data} embedded onClose={() => {}} studentId={profile.user}
     studentName={fullRecordName(profile.user_detail ?? null)} onFormStateChange={stateChanged} onSaved={onSaved} />
+}
+
+type QuizSubmissionAccess = { submissions_closed: boolean }
+
+function StudentQuizSubmissionAccess({ api, studentId, studentName }: {
+  api: AuthedRequest; studentId: number; studentName: string
+}) {
+  const queryClient = useQueryClient()
+  const path = `/modules/quiz-submission-access/students/${studentId}/`
+  const queryKey = ['student-quiz-submission-access', studentId]
+  const access = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api<QuizSubmissionAccess>(path, { signal }),
+  })
+  const update = useMutation({
+    mutationFn: (submissionsClosed: boolean) => api<QuizSubmissionAccess>(path, {
+      method: 'PATCH',
+      body: JSON.stringify({ submissions_closed: submissionsClosed }),
+    }),
+    onSuccess: async (saved) => {
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData(queryKey, saved)
+    },
+  })
+  useFormGuard(false, update.isPending)
+
+  function changeAccess(submissionsClosed: boolean) {
+    const confirmation = submissionsClosed
+      ? `Stop online quiz submissions for ${studentName}? This also blocks submissions for quizzes in progress.`
+      : `Resume online quiz submissions for ${studentName}?`
+    if (window.confirm(confirmation)) update.mutate(submissionsClosed)
+  }
+
+  const closed = access.data?.submissions_closed
+  return <section className="student-quiz-submissions" aria-label="Quiz submissions">
+    <h3>Quiz submissions</h3>
+    <p>Applies to all online quizzes in classes and Personal Study.</p>
+    {access.isPending ? <p role="status">Checking quiz submission access...</p> : null}
+    {access.isError ? <div className="student-attempt-reset__feedback" role="alert">
+      <p>{toErrorMessage(access.error)}</p>
+      <button className="button button--secondary" type="button" onClick={() => void access.refetch()}>Retry</button>
+    </div> : null}
+    {!access.isError && closed !== undefined ? <>
+      <p role="status">{closed ? 'Quiz submissions are stopped.' : 'Quiz submissions are allowed.'}</p>
+      <button className={closed ? 'button button--secondary' : 'button button--danger'} disabled={update.isPending}
+        type="button" onClick={() => changeAccess(!closed)}>
+        {update.isPending ? 'Saving...' : closed ? 'Resume quiz submissions' : 'Stop quiz submissions'}
+      </button>
+    </> : null}
+    {update.isError ? <p className="student-quiz-submissions__error" role="alert">{toErrorMessage(update.error)}</p> : null}
+  </section>
 }
 
 type StudentAttemptResetSummary = {

@@ -44,6 +44,48 @@ test('student list keeps its row action without the Advanced tools view', async 
   await expect(page.getByRole('link', { name: 'View E2E-001', exact: true })).toBeVisible()
 })
 
+test('teacher can stop and resume one student’s quiz submissions', async ({ page, request }) => {
+  await openStudents(page)
+  await page.getByRole('link', { name: 'View E2E-002', exact: true }).click()
+  const attemptsTab = page.getByRole('tab', { name: 'Attempts', exact: true })
+  const accessResponse = page.waitForResponse((response) =>
+    /\/quiz-submission-access\/students\/\d+\/$/.test(response.url()) && response.request().method() === 'GET',
+  )
+  await attemptsTab.click()
+  const loaded = await accessResponse
+  expect(loaded.ok()).toBeTruthy()
+  const accessUrl = loaded.url()
+  const token = await page.evaluate(() => window.__ARALFORGE_E2E_ACCESS_TOKEN__)
+  const controls = page.getByRole('region', { name: 'Quiz submissions', exact: true })
+  const stop = controls.getByRole('button', { name: 'Stop quiz submissions' })
+  const resume = controls.getByRole('button', { name: 'Resume quiz submissions' })
+  await expect(controls.getByRole('status')).toHaveText('Quiz submissions are allowed.')
+  await expect(page.getByRole('button', { name: 'Reset attempts', exact: true })).toHaveCount(0)
+
+  page.once('dialog', (confirmation) => confirmation.dismiss())
+  await stop.click()
+  await expect(stop).toBeEnabled()
+
+  try {
+    page.once('dialog', (confirmation) => confirmation.accept())
+    await stop.click()
+    await expect(controls.getByRole('status')).toHaveText('Quiz submissions are stopped.')
+
+    await page.reload()
+    await attemptsTab.click()
+    await expect(resume).toBeEnabled()
+    page.once('dialog', (confirmation) => confirmation.accept())
+    await resume.click()
+    await expect(controls.getByRole('status')).toHaveText('Quiz submissions are allowed.')
+  } finally {
+    const cleanup = await request.patch(accessUrl, {
+      data: { submissions_closed: false },
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(cleanup.ok()).toBeTruthy()
+  }
+})
+
 test('student workspace filters and saves scores, and resolves individual conflicts', async ({ page, request }) => {
   await openStudents(page)
   await page.goto('/admin/gradebook')

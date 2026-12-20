@@ -41,7 +41,7 @@
 .students-identity .students-name { font-size: 23px; }
 .students-identity p { margin: 5px 0 0; color: var(--text-muted); font-size: 13px; }
 .students-avatar { display: grid; place-items: center; flex-shrink: 0; width: 52px; height: 52px; border: 1px solid var(--border); border-radius: 16px; background: var(--primary-soft); color: var(--primary); }
-.students-details { display: grid; gap: 20px; }
+.students-details, .students-attempts { display: grid; gap: 20px; }
 .students-academic { margin-top: 20px; }
 .students-academic__actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .students-academic__item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 168px) auto; align-items: start; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border); }
@@ -57,15 +57,15 @@
 .students-password-reset__success { display: grid; gap: 10px; padding: 16px; border-radius: 10px; background: var(--success-soft); }
 .students-password-reset__success strong { overflow-wrap: anywhere; font-size: 18px; color: var(--text); }
 .students-password-reset .students-password-reset__error { color: var(--danger, #b42318); }
-.student-attempt-reset { display: grid; justify-items: start; gap: 14px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
-.student-attempt-reset h3, .student-attempt-reset p { margin: 0; }
-.student-attempt-reset h3 { font-size: 17px; }
-.student-attempt-reset p { font-size: 14px; line-height: 1.6; color: var(--text-muted); }
+.student-attempt-reset, .student-quiz-submissions { display: grid; justify-items: start; gap: 14px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
+.student-attempt-reset h3, .student-attempt-reset p, .student-quiz-submissions h3, .student-quiz-submissions p { margin: 0; }
+.student-attempt-reset h3, .student-quiz-submissions h3 { font-size: 17px; }
+.student-attempt-reset p, .student-quiz-submissions p { font-size: 14px; line-height: 1.6; color: var(--text-muted); }
 .student-attempt-reset__summary { display: grid; gap: 6px; width: 100%; padding: 16px; border-radius: 10px; background: var(--surface-muted); font-size: 13px; }
 .student-attempt-reset__summary strong { color: var(--text); }
 .student-attempt-reset__summary span { color: var(--text-muted); }
 .student-attempt-reset__backup { color: var(--warning, #946200) !important; }
-.student-attempt-reset .student-attempt-reset__error { color: var(--danger, #b42318); }
+.student-attempt-reset .student-attempt-reset__error, .student-quiz-submissions .student-quiz-submissions__error { color: var(--danger, #b42318); }
 .student-attempt-reset .student-attempt-reset__success { color: var(--success, #16794b); }
 .student-attempt-reset__feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .students-form, .students-enrollments { display: grid; gap: 20px; padding: 24px; background: #fff; border: 1px solid var(--border); border-radius: 14px; min-width: 0; }
@@ -160,7 +160,7 @@
   .students-drawer__header { padding: 18px; }
   .students-drawer__body { padding: 20px 16px 32px; }
   .students-identity .students-name { font-size: 20px; }
-  .students-form, .students-enrollments, .students-password-reset, .student-attempt-reset { padding: 18px; }
+  .students-form, .students-enrollments, .students-password-reset, .student-attempt-reset, .student-quiz-submissions { padding: 18px; }
   .students-form__fields { grid-template-columns: minmax(0, 1fr); }
   .students-tabs [role="tab"] { flex: 0 0 auto; padding: 12px; font-size: 13px; }
   .students-overview__facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
