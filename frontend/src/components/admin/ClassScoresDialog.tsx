@@ -88,6 +88,7 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
 }) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const scoreInputRef = useRef<HTMLInputElement>(null)
+  const scoreFormId = useId()
   const [tab, setTab] = useState<'enter' | 'sheets'>('enter')
   const [period, setPeriod] = useState<(typeof periods)[number]>('PRELIM')
   const [categoryId, setCategoryId] = useState('')
@@ -175,6 +176,13 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
     ? gradeCategories.find((category) => category.id === activeItem.grade_category) ?? null
     : null
   const progressPercent = activeDrafts.length ? Math.round((savedCount / activeDrafts.length) * 100) : 0
+  const hasScore = Boolean(currentDraft?.rawScore.trim())
+  const skipPaper = !hasScore && currentDraft?.activitySubmissionStatus === 'PENDING'
+  const skipAsZero = !hasScore && !isMainActivity && !currentDraft?.saved
+  const canFinish = currentIndex === activeDrafts.length - 1 && (
+    isMainActivity || pendingCount === (currentDraft?.saved ? 0 : 1)
+  )
+  const nextLabel = skipPaper ? 'Skip (stay pending)' : skipAsZero ? 'Skip as 0' : canFinish ? 'Finish' : 'Next'
   const editCategories = editDraft ? gradeCategories.filter((category) =>
     category.subject === schedule.subject &&
     category.grading_period === editDraft.period &&
@@ -236,7 +244,7 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
       }
 
       if (target.matches('input, textarea, select, [contenteditable="true"]') || event.altKey || event.ctrlKey || event.metaKey) return
-      if (!activeItem || showSummary || saving || closeRequested || excuseOpen || editDraft || deleteConfirmation) return
+      if (tab !== 'enter' || !activeItem || showSummary || saving || closeRequested || excuseOpen || editDraft || deleteConfirmation) return
       if (event.key === 'ArrowLeft' && currentIndex > 0) {
         event.preventDefault()
         moveToStudent(currentIndex - 1)
@@ -585,15 +593,11 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
         const nextDrafts = drafts.map((draft) =>
           draft.student === currentDraft.student ? nextDraft : draft)
         const nextActiveDrafts = nextDrafts.filter((draft) => draft.isActive)
-        const nextIndex = findNextPending(nextActiveDrafts, currentIndex)
         setDrafts(nextDrafts)
         setLastChange(null)
-        setShowSummary(nextIndex < 0)
-        setMessage(nextIndex < 0
-          ? 'Paper score saved. No students are pending.'
-          : `${currentDraft.studentName}'s paper score saved.`)
-        if (nextIndex >= 0) setCurrentIndex(nextIndex)
-        await refresh()
+        moveForward(nextActiveDrafts)
+        setMessage(`${currentDraft.studentName}'s paper score saved.`)
+        void refresh().catch(() => undefined)
       } catch (error) {
         setMessage(toErrorMessage(error))
       } finally {
@@ -603,7 +607,7 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
     }
     const error = scoreValueError(status, rawScore, remarks, maximum)
     if (error) {
-      if (status === 'EXCUSED') setExcuseError(error)
+      if (excuseOpen) setExcuseError(error)
       else setMessage(error)
       return
     }
@@ -639,14 +643,14 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
     })
     setPendingSaveCount(scoreQueueRef.current.length)
 
-    const nextIndex = findNextPending(nextActiveDrafts, changedIndex)
-    if (nextIndex < 0) {
-      setShowSummary(true)
-      setMessage('Score sheet complete. Every active student has a recorded result.')
+    if (excuseOpen) {
+      const nextIndex = findNextPending(nextActiveDrafts, changedIndex)
+      if (nextIndex < 0) setShowSummary(true)
+      else setCurrentIndex(nextIndex)
     } else {
-      setCurrentIndex(nextIndex)
-      setMessage(`${currentDraft.studentName} recorded.`)
+      moveForward(nextActiveDrafts)
     }
+    setMessage(`${currentDraft.studentName} recorded.`)
 
     void processScoreQueue()
   }
@@ -706,34 +710,36 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
     window.requestAnimationFrame(() => scoreInputRef.current?.focus())
   }
 
+  function moveForward(students: ScoreDraft[]) {
+    if (currentIndex < students.length - 1) {
+      moveToStudent(currentIndex + 1)
+      return
+    }
+    const firstPending = isMainActivity ? -1 : students.findIndex((draft) => !draft.saved)
+    if (firstPending >= 0) {
+      moveToStudent(firstPending)
+      return
+    }
+    setShowSummary(true)
+    setMessage('')
+  }
+
   async function advance() {
-    if (!currentDraft || closeRequested) return
-    if (activeItem?.source_type === 'MODULE_ACTIVITY') {
-      if (currentIndex >= activeDrafts.length - 1) {
-        setShowSummary(true)
-        setMessage(pendingCount
-          ? 'Students you skipped remain pending and can be reviewed again.'
-          : 'All students have a final submission.')
-      } else {
-        moveToStudent(currentIndex + 1)
-        if (currentDraft.activitySubmissionStatus === 'PENDING') {
-          setMessage(`${currentDraft.studentName} remains pending.`)
-        }
-      }
+    if (!currentDraft || saving || closeRequested) return
+    const { rawScore, remarks, saved } = currentDraft
+    if (scoreInputRef.current?.validity.badInput) {
+      setMessage('Enter a valid number for the score.')
       return
     }
-    if (!currentDraft.saved) {
-      await saveCurrent('GRADED', '0', '')
+    if (currentDraft.activitySubmissionStatus === 'ONLINE' || skipPaper || (
+      saved && rawScore === saved.rawScore && remarks === saved.remarks
+    )) {
+      moveForward(activeDrafts)
+      if (skipPaper) setMessage(`${currentDraft.studentName} remains pending.`)
       return
     }
-    if (currentIndex >= activeDrafts.length - 1) {
-      if (pendingCount) {
-        const firstPending = activeDrafts.findIndex((draft) => !draft.saved)
-        if (firstPending >= 0) moveToStudent(firstPending)
-      } else setShowSummary(true)
-      return
-    }
-    moveToStudent(currentIndex + 1)
+    const status = !hasScore && saved?.status === 'EXCUSED' ? 'EXCUSED' : 'GRADED'
+    await saveCurrent(status, skipAsZero ? '0' : rawScore, remarks)
   }
 
   function openExcuse() {
@@ -743,7 +749,7 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
     setExcuseOpen(true)
   }
 
-  const currentError = currentDraft && currentDraft.activitySubmissionStatus !== 'ONLINE'
+  const currentError = currentDraft && hasScore && currentDraft.activitySubmissionStatus !== 'ONLINE'
     ? scoreValueError('GRADED', currentDraft.rawScore, currentDraft.remarks, maximum)
     : ''
 
@@ -858,16 +864,42 @@ export function ClassScoresDialog({ api, data, onClose, refresh, retrySetup, sch
                     <div className="attendance-excuse-form__actions"><button className="button button--secondary" disabled={saving || closeRequested} onClick={() => { setExcuseOpen(false); setExcuseError('') }} type="button">Cancel</button><button className="button button--primary" disabled={saving || closeRequested} onClick={() => saveCurrent('EXCUSED', '', excuseReason.trim())} type="button"><Icon name="save" /><span>Confirm excused</span></button></div>
                   </div>
                 ) : (
-                  <form className="score-entry-form" onSubmit={(event) => { event.preventDefault(); void saveCurrent('GRADED', currentDraft.rawScore, currentDraft.remarks) }}>
-                    <label className="admin-field score-entry-form__score"><span>{isMainActivity ? 'Paper score' : 'Score'}</span><span className="score-value-input"><input aria-describedby={currentError ? `score-error-${currentDraft.student}` : undefined} aria-invalid={Boolean(currentError && currentDraft.rawScore)} aria-label={`${isMainActivity ? 'Paper score' : 'Score'} for ${currentDraft.studentName}`} disabled={saving || closeRequested || currentDraft.activitySubmissionStatus === 'ONLINE'} max={maximum} min="0" onChange={(event) => updateCurrent({ rawScore: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void saveCurrent('GRADED', currentDraft.rawScore, currentDraft.remarks) } }} placeholder="0" ref={scoreInputRef} required step="0.01" type="number" value={currentDraft.rawScore} /><strong>/ {maximum}</strong></span></label>
+                  <form
+                    className="score-entry-form"
+                    id={scoreFormId}
+                    noValidate
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && (skipAsZero || skipPaper)) {
+                        event.preventDefault()
+                        setMessage(skipPaper ? 'Enter a paper score or choose Skip (stay pending).' : 'Enter a score or choose Skip as 0.')
+                      }
+                    }}
+                    onSubmit={(event) => { event.preventDefault(); void advance() }}
+                  >
+                    <label className="admin-field score-entry-form__score"><span>{isMainActivity ? 'Paper score' : 'Score'}</span><span className="score-value-input"><input aria-describedby={currentError ? `score-error-${currentDraft.student}` : undefined} aria-invalid={Boolean(currentError)} aria-label={`${isMainActivity ? 'Paper score' : 'Score'} for ${currentDraft.studentName}`} disabled={saving || closeRequested || currentDraft.activitySubmissionStatus === 'ONLINE'} max={maximum} min="0" onChange={(event) => updateCurrent({ rawScore: event.target.value })} placeholder="0" ref={scoreInputRef} step="0.01" type="number" value={currentDraft.rawScore} /><strong>/ {maximum}</strong></span></label>
                     {!isMainActivity ? <label className="admin-field score-entry-form__remarks"><span>Remarks <small>Optional</small></span><input aria-label={`Remarks for ${currentDraft.studentName}`} disabled={saving || closeRequested} maxLength={160} onChange={(event) => updateCurrent({ remarks: event.target.value })} placeholder="Add a short note" value={currentDraft.remarks} /></label> : null}
-                    {currentError && currentDraft.rawScore ? <small className="class-score-field-error score-entry-form__error" id={`score-error-${currentDraft.student}`}>{currentError}</small> : null}
+                    {currentError ? <small className="class-score-field-error score-entry-form__error" id={`score-error-${currentDraft.student}`}>{currentError}</small> : null}
                   </form>
                 )}
 
-                <p className="attendance-keyboard-hint">{isMainActivity ? 'Keyboard: Enter Record paper score · ← Previous · → Next (skipped students stay pending)' : 'Keyboard: Enter Record score · ← Previous · → Next or Skip as 0 · U Undo'}</p>
+                <p className="attendance-keyboard-hint">Keyboard: Enter Save and continue · ← Previous · → Next{!isMainActivity ? ' · U Undo' : ''}</p>
                 {inactiveDrafts.length ? <InactiveHistory drafts={inactiveDrafts} /> : null}
-                {!excuseOpen ? <div className="score-runner-actions"><button aria-label="Previous student" className="button button--secondary" disabled={saving || closeRequested || currentIndex === 0} onClick={() => moveToStudent(currentIndex - 1)} type="button"><Icon name="arrow-left" /><span>Previous</span></button>{!isMainActivity ? <button className="button button--secondary" disabled={saving || closeRequested} onClick={openExcuse} type="button"><Icon name="warning" /><span>Excused</span></button> : null}{!isMainActivity && currentDraft.saved ? <button className="button button--secondary button--danger" disabled={saving || Boolean(pendingSaveCount) || closeRequested} onClick={() => setDeleteConfirmation({ kind: 'score', student: currentDraft.student, studentName: currentDraft.studentName })} type="button"><Icon name="trash" /><span>Clear score</span></button> : null}<button className="button button--primary" disabled={saving || closeRequested || currentDraft.activitySubmissionStatus === 'ONLINE' || Boolean(currentError)} onClick={() => void saveCurrent('GRADED', currentDraft.rawScore, currentDraft.remarks)} type="button"><Icon name={currentDraft.saved ? 'edit' : 'save'} /><span>{isMainActivity ? currentDraft.activitySubmissionStatus === 'PAPER' ? 'Update paper score' : 'Record paper score' : currentDraft.saved ? 'Update score' : 'Record score'}</span></button><button aria-label={isMainActivity && currentDraft.activitySubmissionStatus === 'PENDING' ? 'Skip student and leave pending' : currentDraft.saved ? 'Next student' : 'Skip as 0'} className="button button--secondary" disabled={saving || closeRequested} onClick={() => void advance()} type="button"><span>{isMainActivity ? currentDraft.activitySubmissionStatus === 'PENDING' ? 'Skip (stay pending)' : 'Next' : currentDraft.saved ? 'Next' : 'Skip as 0'}</span><Icon name="arrow-right" /></button></div> : null}
+                {!excuseOpen ? (
+                  <div className="score-runner-actions">
+                    <button aria-label="Previous student" className="button button--secondary" disabled={saving || closeRequested || currentIndex === 0} onClick={() => moveToStudent(currentIndex - 1)} type="button"><Icon name="arrow-left" /><span>Previous</span></button>
+                    {!isMainActivity ? <button className="button button--secondary" disabled={saving || closeRequested} onClick={openExcuse} type="button"><Icon name="warning" /><span>Excused</span></button> : null}
+                    {!isMainActivity && currentDraft.saved ? <button className="button button--secondary button--danger" disabled={saving || Boolean(pendingSaveCount) || closeRequested} onClick={() => setDeleteConfirmation({ kind: 'score', student: currentDraft.student, studentName: currentDraft.studentName })} type="button"><Icon name="trash" /><span>Clear score</span></button> : null}
+                    <button
+                      aria-label={skipPaper ? 'Skip student and leave pending' : nextLabel === 'Next' ? 'Next student' : undefined}
+                      className="button button--primary"
+                      disabled={saving || closeRequested}
+                      form={scoreFormId}
+                      type="submit"
+                    >
+                      <span>{nextLabel}</span><Icon name="arrow-right" />
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : <p className="admin-empty-line">No active students are available for this score sheet.</p>}
