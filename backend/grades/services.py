@@ -1,8 +1,8 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from collections import defaultdict
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .models import (
@@ -10,6 +10,7 @@ from .models import (
     GradeCategory,
     GradeCompletionStatus,
     GradeItem,
+    GradeItemSourceType,
     GradingPeriod,
     PeriodGrade,
     StudentCategoryGrade,
@@ -17,6 +18,60 @@ from .models import (
     SubjectGradingPolicy,
     transmute_score,
 )
+from .source_sync import normalized_score
+
+
+LESSON_QUIZ_ITEMS = Q(
+    source_type=GradeItemSourceType.MODULE_ACTIVITY,
+    module_activity__lesson__isnull=False,
+)
+HIDDEN_LESSON_QUIZZES = LESSON_QUIZ_ITEMS & ~Q(
+    module_activity__is_published=True,
+    module_activity__module__is_published=True,
+    module_activity__lesson__is_published=True,
+    module_activity__lesson__topic__is_published=True,
+    module_activity__lesson__topic__module__is_published=True,
+)
+
+
+def grade_items_with_visibility(items):
+    return items.annotate(hidden_quiz=HIDDEN_LESSON_QUIZZES)
+
+
+def grade_item_scores(items, student_ids):
+    """Return the scores eligible for calculation, keyed by student and item."""
+    from learning_modules.models import ModuleActivityAttempt
+
+    hidden_items = {item.pk: item for item in items if item.hidden_quiz}
+    scores = {
+        (score.student_id, score.grade_item_id): score
+        for score in StudentGradeItemScore.objects.filter(
+            student_id__in=student_ids,
+            grade_item_id__in=[item.pk for item in items],
+        ).order_by().only('student_id', 'grade_item_id', 'raw_score', 'status', 'origin', 'remarks')
+        if score.grade_item_id not in hidden_items
+        or score.origin != StudentGradeItemScore.Origin.AUTOMATIC
+    }
+    if hidden_items:
+        paper_scores = ModuleActivityAttempt.objects.filter(
+            student_id__in=student_ids,
+            paper_grade_item_id__in=hidden_items,
+            submission_method=ModuleActivityAttempt.SubmissionMethod.PAPER,
+            status=ModuleActivityAttempt.Status.SUBMITTED,
+        ).order_by().values_list('student_id', 'paper_grade_item_id', 'score', 'max_score')
+        for student_id, item_id, earned, maximum in paper_scores:
+            key = (student_id, item_id)
+            if key in scores:
+                continue
+            raw_score = normalized_score(earned, maximum, hidden_items[item_id].points_possible)
+            if raw_score is not None:
+                scores[key] = StudentGradeItemScore(
+                    student_id=student_id,
+                    grade_item_id=item_id,
+                    raw_score=raw_score.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
+                    origin=StudentGradeItemScore.Origin.AUTOMATIC,
+                )
+    return scores
 
 
 def policy_for_subject(subject):
@@ -34,6 +89,7 @@ def weighted_category_values(raw, total, weight, policy):
 
 
 def item_category_values(items, scores):
+    items = [item for item in items if not item.hidden_quiz or item.pk in scores]
     resolved = len(scores)
     pending = len(items) - resolved
     graded = {
@@ -46,7 +102,7 @@ def item_category_values(items, scores):
         reason = f'{pending} required item(s) are unresolved.'
     elif not graded:
         completion = GradeCompletionStatus.NOT_APPLICABLE
-        reason = 'Every required item is excused.'
+        reason = 'Every required item is excused.' if items else 'No published quizzes or manually recorded scores.'
     else:
         completion = GradeCompletionStatus.COMPLETE
         reason = ''
@@ -126,7 +182,6 @@ def period_grade_values(categories, grades):
         and grades[category.id].completion_status in {
             GradeCompletionStatus.COMPLETE, GradeCompletionStatus.NOT_APPLICABLE,
         }
-        and grades[category.id].required_item_count > 0
         for category in categories
     ):
         applicable = [
@@ -171,25 +226,45 @@ def compute_final_grade(student, subject, schedule=None):
             FinalGrade.objects.filter(pk=final.pk).update(final_grade=final.final_grade)
         return final
 
+    values = scheduled_final_values(period_grades, getattr(subject, 'grading_policy', None))
+    final = FinalGrade(subject=subject, schedule=schedule, **values)
     return FinalGrade.objects.update_or_create(
         student=student, subject=subject, schedule=schedule,
-        defaults=scheduled_final_values(period_grades),
+        defaults={**values, 'final_grade': final.calculate_final_grade()},
     )[0]
 
 
-def scheduled_final_values(grades):
+def scheduled_final_values(grades, policy):
     values = {
         period: grades[period].raw_score
         if period in grades and grades[period].completion_status == GradeCompletionStatus.COMPLETE
         else None
         for period in GradingPeriod.values
     }
-    unresolved = [GradingPeriod(period).label for period, value in values.items() if value is None]
+    unresolved = [
+        GradingPeriod(period).label
+        for period, value in values.items()
+        if value is None and not (
+            period in grades
+            and grades[period].completion_status == GradeCompletionStatus.NOT_APPLICABLE
+            and grades[period].required_item_count == 0
+        )
+    ]
+    completed = sum(value is not None for value in values.values())
+    applicable_weight = sum(
+        (policy.period_weight(period) if policy else 25)
+        for period, value in values.items() if value is not None
+    )
+    completion = GradeCompletionStatus.PENDING if unresolved else (
+        GradeCompletionStatus.COMPLETE if applicable_weight
+        else GradeCompletionStatus.NOT_APPLICABLE
+    )
     return {
         'prelim_grade': values[GradingPeriod.PRELIM], 'midterm_grade': values[GradingPeriod.MIDTERM],
         'prefinal_grade': values[GradingPeriod.PREFINAL], 'final_period_grade': values[GradingPeriod.FINAL],
-        'completion_status': GradeCompletionStatus.PENDING if unresolved else GradeCompletionStatus.COMPLETE,
-        'completed_period_count': len(values) - len(unresolved), 'required_period_count': len(values),
+        'completion_status': completion,
+        'completed_period_count': completed,
+        'required_period_count': completed + len(unresolved),
         'withheld_reason': f"Unresolved grading periods: {', '.join(unresolved)}." if unresolved else '',
     }
 
@@ -202,14 +277,12 @@ def recompute_from_item_score(item_score):
 
 @transaction.atomic
 def recompute_student_category_from_items(student, grade_category, schedule=None):
-    items = list(GradeItem.objects.filter(
+    items = list(grade_items_with_visibility(GradeItem.objects.filter(
         grade_category=grade_category, schedule=schedule, is_required=True
-    ).order_by('id'))
+    )).order_by('id'))
     scores = {
-        score.grade_item_id: score
-        for score in StudentGradeItemScore.objects.filter(
-            student=student, grade_item__in=items
-        ).select_related('grade_item')
+        item_id: score
+        for (_, item_id), score in grade_item_scores(items, [student.pk]).items()
     }
 
     if schedule is not None and not items:
@@ -262,6 +335,32 @@ def recompute_grade_target_for_students(student_ids, grade_category, schedule=No
     }
 
 
+def recompute_linked_quiz_grades(items):
+    """Refresh stored grades for classes affected by quiz visibility."""
+    from subjects.models import ScheduleStudent
+
+    targets = items.filter(is_required=True).order_by().values_list(
+        'grade_category_id', 'schedule_id',
+    ).distinct()
+    for category_id, schedule_id in targets.iterator():
+        student_ids = set(StudentCategoryGrade.objects.filter(
+            grade_category_id=category_id, schedule_id=schedule_id,
+        ).values_list('student_id', flat=True))
+        if schedule_id is None:
+            category = GradeCategory.objects.get(pk=category_id)
+            recompute_grade_target_for_students(student_ids, category)
+            continue
+        student_ids.update(ScheduleStudent.objects.filter(
+            schedule_id=schedule_id, is_active=True,
+        ).values_list('student_id', flat=True))
+        students = sorted(student_ids)
+        for offset in range(0, len(students), 250):
+            recompute_student_categories_bulk({
+                (student_id, category_id, schedule_id)
+                for student_id in students[offset:offset + 250]
+            })
+
+
 def _bulk_save(model, rows, existing, key, fields):
     creates = []
     updates = []
@@ -304,21 +403,15 @@ def recompute_student_categories_bulk(affected):
             'subject', 'subject__grading_policy',
         )
     }
-    items = list(GradeItem.objects.filter(
+    items = list(grade_items_with_visibility(GradeItem.objects.filter(
         grade_category_id__in=category_ids,
         schedule_id__in=schedule_ids,
         is_required=True,
-    ).only('id', 'grade_category_id', 'schedule_id', 'points_possible'))
+    )).only('id', 'grade_category_id', 'schedule_id', 'points_possible'))
     items_by_target = defaultdict(list)
     for item in items:
         items_by_target[(item.schedule_id, item.grade_category_id)].append(item)
-    scores = {
-        (score.student_id, score.grade_item_id): score
-        for score in StudentGradeItemScore.objects.filter(
-            student_id__in=student_ids,
-            grade_item_id__in=[item.id for item in items],
-        ).only('student_id', 'grade_item_id', 'raw_score', 'status')
-    }
+    scores = grade_item_scores(items, student_ids)
     existing_categories = {
         (row.schedule_id, row.student_id, row.grade_category_id): row
         for row in StudentCategoryGrade.objects.select_for_update().filter(
@@ -441,9 +534,13 @@ def recompute_student_categories_bulk(affected):
     }
     final_rows = []
     for student_id, subject_id, schedule_id in final_targets:
+        subject = subjects[subject_id]
         final = FinalGrade(
-            schedule_id=schedule_id, subject=subjects[subject_id], student_id=student_id, computed_at=now,
-            **scheduled_final_values(periods_by_student[(schedule_id, student_id)]),
+            schedule_id=schedule_id, subject=subject, student_id=student_id, computed_at=now,
+            **scheduled_final_values(
+                periods_by_student[(schedule_id, student_id)],
+                getattr(subject, 'grading_policy', None),
+            ),
         )
         final.final_grade = final.calculate_final_grade()
         final_rows.append(final)

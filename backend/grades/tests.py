@@ -348,6 +348,101 @@ class ClassScopedGradeTests(APITestCase):
             weight=Decimal('100.00'),
         )
 
+    def test_hiding_quiz_content_updates_grades_and_preserves_manual_scores(self):
+        ScheduleStudent.objects.create(schedule=self.schedule_a, student=self.other_student)
+        module = Module.objects.create(
+            title='Quiz visibility', slug='quiz-visibility', subject=self.subject, is_published=True,
+        )
+        topic = ModuleTopic.objects.create(module=module, title='Quiz topic', is_published=True)
+        lesson = ModuleLesson.objects.create(topic=topic, title='Quiz lesson', is_published=True)
+        quiz = ModuleActivity.objects.create(
+            module=module, lesson=lesson, title='Online quiz', points_possible=10, is_published=True,
+        )
+        linked_item = GradeItem.objects.create(
+            schedule=self.schedule_a, grade_category=self.category,
+            source_type=GradeItemSourceType.MODULE_ACTIVITY, module_activity=quiz,
+        )
+        manual_item = GradeItem.objects.create(
+            schedule=self.schedule_a, grade_category=self.category, title='Manual quiz', points_possible=10,
+        )
+        for student in (self.student, self.other_student):
+            StudentGradeItemScore.objects.create(grade_item=manual_item, student=student, raw_score=8)
+
+        grades = StudentCategoryGrade.objects.filter(schedule=self.schedule_a, grade_category=self.category)
+        self.assertEqual(grades.get(student=self.student).pending_item_count, 1)
+
+        ModuleActivityAttempt.objects.create(
+            activity=quiz, student=self.student, schedule=self.schedule_a,
+            context_type=LearningContextType.CLASS, status=ModuleActivityAttempt.Status.SUBMITTED,
+            score=9, max_score=10,
+        )
+        self.assertEqual(grades.get(student=self.student).raw_score, 17)
+
+        lesson.is_published = False
+        lesson.save(update_fields=['is_published'])
+        for grade in grades:
+            self.assertEqual((grade.completion_status, grade.pending_item_count), ('COMPLETE', 0))
+            self.assertEqual((grade.raw_score, grade.total_score), (8, 10))
+
+        topic.is_published = False
+        topic.save(update_fields=['is_published'])
+        lesson.is_published = True
+        lesson.save(update_fields=['is_published'])
+        self.assertEqual(grades.get(student=self.other_student).pending_item_count, 0)
+
+        topic.is_published = True
+        topic.save(update_fields=['is_published'])
+        self.assertEqual(grades.get(student=self.student).raw_score, 17)
+        self.assertEqual(grades.get(student=self.other_student).pending_item_count, 1)
+        topic.is_published = False
+        topic.save(update_fields=['is_published'])
+
+        ModuleActivityAttempt.objects.create(
+            activity=quiz, student=self.other_student, schedule=self.schedule_a,
+            context_type=LearningContextType.CLASS, status=ModuleActivityAttempt.Status.SUBMITTED,
+            submission_method=ModuleActivityAttempt.SubmissionMethod.PAPER, paper_grade_item=linked_item,
+            recorded_by=self.teacher, score=6, max_score=10, submitted_at=timezone.now(),
+        )
+        self.assertEqual(grades.get(student=self.other_student).raw_score, 14)
+        saved = StudentGradeItemScore.objects.get(grade_item=linked_item, student=self.student)
+        saved.origin = StudentGradeItemScore.Origin.OVERRIDE
+        saved.raw_score = 0
+        saved.override_reason = 'Teacher recorded zero'
+        saved.save()
+        self.assertEqual(grades.get(student=self.student).total_score, 20)
+        self.assertEqual(grades.get(student=self.student).raw_score, 8)
+
+        self.client.force_authenticate(self.other_student)
+        overview = self.client.get('/api/grades/overview/')
+        row = next(row for row in overview.data['category_grades'] if row['schedule'] == self.schedule_a.id)
+        self.assertEqual(row['completion_status'], 'COMPLETE')
+        self.assertEqual(row['raw_score'], '14.00')
+
+    def test_period_excluded_when_its_only_required_work_is_a_hidden_quiz(self):
+        module = Module.objects.create(title='Hidden module', slug='hidden-module', subject=self.subject)
+        topic = ModuleTopic.objects.create(module=module, title='Hidden topic')
+        lesson = ModuleLesson.objects.create(topic=topic, title='Hidden lesson')
+        quiz = ModuleActivity.objects.create(module=module, lesson=lesson, title='Hidden quiz', points_possible=10)
+        GradeItem.objects.create(
+            schedule=self.schedule_a, grade_category=self.category,
+            source_type=GradeItemSourceType.MODULE_ACTIVITY, module_activity=quiz,
+        )
+        for period in (GradingPeriod.MIDTERM, GradingPeriod.PREFINAL, GradingPeriod.FINAL):
+            category = GradeCategory.objects.create(
+                subject=self.subject, grading_period=period, category=GradeCategoryChoices.QUIZ,
+                name='Manual quiz grade', weight=100,
+            )
+            item = GradeItem.objects.create(
+                schedule=self.schedule_a, grade_category=category, title='Manual quiz', points_possible=10,
+            )
+            StudentGradeItemScore.objects.create(grade_item=item, student=self.student, raw_score=8)
+
+        prelim = PeriodGrade.objects.get(schedule=self.schedule_a, student=self.student, grading_period=GradingPeriod.PRELIM)
+        self.assertEqual((prelim.completion_status, prelim.pending_item_count), ('NOT_APPLICABLE', 0))
+        overall = FinalGrade.objects.get(schedule=self.schedule_a, student=self.student)
+        self.assertEqual((overall.completion_status, overall.required_period_count), ('COMPLETE', 3))
+        self.assertEqual(overall.final_grade, 92)
+
     def test_computations_are_isolated_by_schedule(self):
         item_a = GradeItem.objects.create(
             schedule=self.schedule_a,

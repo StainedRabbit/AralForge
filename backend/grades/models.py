@@ -619,14 +619,20 @@ class FinalGrade(models.Model):
             self.prefinal_grade,
             self.final_period_grade,
         ]
-        if self.completion_status != GradeCompletionStatus.COMPLETE or any(grade is None for grade in grades):
+        if self.completion_status != GradeCompletionStatus.COMPLETE:
             return None
         policy = getattr(self.subject, 'grading_policy', None)
         weights = [
             getattr(policy, 'prelim_weight', 25), getattr(policy, 'midterm_weight', 25),
             getattr(policy, 'prefinal_weight', 25), getattr(policy, 'final_weight', 25),
         ]
-        return sum(grade * weight / 100 for grade, weight in zip(grades, weights))
+        if all(grade is not None for grade in grades):
+            return sum(grade * weight / 100 for grade, weight in zip(grades, weights))
+        if self.schedule_id is None or self.completed_period_count != self.required_period_count:
+            return None
+        applicable = [(grade, weight) for grade, weight in zip(grades, weights) if grade is not None]
+        total_weight = sum(weight for _, weight in applicable)
+        return sum(grade * weight for grade, weight in applicable) / total_weight if total_weight else None
 
     def save(self, *args, **kwargs):
         self.final_grade = self.calculate_final_grade()

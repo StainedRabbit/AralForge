@@ -1,11 +1,12 @@
-from django.db.models.signals import post_delete, post_save, pre_delete
+from django.db.models import Q
+from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.db import transaction
 from django.dispatch import receiver
 from django.utils import timezone
 
 from attendance.models import AttendanceRecord, AttendanceSession
 from learning_modules.models import (
-    ModuleActivity, ModuleActivityAttempt, ModuleActivitySubmission,
+    Module, ModuleActivity, ModuleActivityAttempt, ModuleActivitySubmission, ModuleLesson, ModuleTopic,
 )
 from subjects.models import ScheduleStudent, Subject
 
@@ -167,6 +168,8 @@ SOURCE_MODELS = {
 @receiver(post_save, sender=AttendanceSession)
 def sync_source_metadata(sender, instance, update_fields=None, **kwargs):
     metadata_fields = {'title', 'date', 'points_possible', 'activity_type'}
+    if sender is ModuleActivity:
+        metadata_fields.add('is_published')
     if update_fields is not None and not metadata_fields.intersection(update_fields):
         return
     source_type, field = SOURCE_MODELS[sender]
@@ -182,6 +185,49 @@ def sync_source_metadata(sender, instance, update_fields=None, **kwargs):
             continue
         student_ids = item.schedule.students.filter(is_active=True).values_list('student_id', flat=True)
         recompute_student_categories_bulk({(student_id, item.grade_category_id, item.schedule_id) for student_id in student_ids})
+
+
+QUIZ_VISIBILITY_FIELDS = {
+    Module: ('is_published',),
+    ModuleTopic: ('is_published', 'module'),
+    ModuleLesson: ('is_published', 'topic'),
+}
+
+
+@receiver(pre_save, sender=Module)
+@receiver(pre_save, sender=ModuleTopic)
+@receiver(pre_save, sender=ModuleLesson)
+def detect_quiz_visibility_change(sender, instance, update_fields=None, raw=False, **kwargs):
+    instance._quiz_visibility_changed = False
+    if raw or instance.pk is None:
+        return
+    fields = [
+        sender._meta.get_field(field).attname
+        for field in QUIZ_VISIBILITY_FIELDS[sender]
+        if update_fields is None or field in update_fields or f'{field}_id' in update_fields
+    ]
+    if fields:
+        previous = sender.objects.filter(pk=instance.pk).values(*fields).first()
+        instance._quiz_visibility_changed = bool(
+            previous and any(previous[field] != getattr(instance, field) for field in fields)
+        )
+
+
+@receiver(post_save, sender=Module)
+@receiver(post_save, sender=ModuleTopic)
+@receiver(post_save, sender=ModuleLesson)
+def refresh_quiz_grades_after_visibility_change(sender, instance, **kwargs):
+    if not getattr(instance, '_quiz_visibility_changed', False):
+        return
+    from .services import LESSON_QUIZ_ITEMS, recompute_linked_quiz_grades
+
+    if sender is Module:
+        affected = Q(module_activity__module=instance) | Q(module_activity__lesson__topic__module=instance)
+    elif sender is ModuleTopic:
+        affected = Q(module_activity__lesson__topic=instance)
+    else:
+        affected = Q(module_activity__lesson=instance)
+    recompute_linked_quiz_grades(GradeItem.objects.filter(LESSON_QUIZ_ITEMS, affected))
 
 
 @receiver(pre_delete, sender=ModuleActivity)

@@ -9,7 +9,7 @@ from subjects.models import ScheduleStudent
 from .models import GradeItem, GradeItemSourceType, StudentGradeItemScore
 
 
-def _normalized_score(earned, maximum, item_maximum):
+def normalized_score(earned, maximum, item_maximum):
     if earned is None or maximum is None or maximum <= 0:
         return None
     value = Decimal(earned) / Decimal(maximum) * Decimal(item_maximum)
@@ -22,7 +22,7 @@ def _module_activity_result(item, student):
         return None
     if activity.activity_type == activity.ActivityType.INTERACTIVE:
         candidates = [
-            _normalized_score(attempt.score, attempt.max_score, item.points_possible)
+            normalized_score(attempt.score, attempt.max_score, item.points_possible)
             for attempt in activity.attempts.filter(
                 student=student,
                 status='SUBMITTED',
@@ -38,7 +38,7 @@ def _module_activity_result(item, student):
     else:
         submission = activity.submissions.filter(student=student, graded_at__isnull=False).first()
         candidates = [
-            _normalized_score(submission.score, activity.points_possible, item.points_possible)
+            normalized_score(submission.score, activity.points_possible, item.points_possible)
         ] if submission else []
     resolved = [score for score in candidates if score is not None]
     return max(resolved) if resolved else None
@@ -46,7 +46,7 @@ def _module_activity_result(item, student):
 
 def _attendance_result(item, student):
     record = item.attendance_session.records.filter(student=student).first() if item.attendance_session else None
-    return _normalized_score(
+    return normalized_score(
         record.points_earned, item.attendance_session.points_possible, item.points_possible
     ) if record else None
 
@@ -96,7 +96,7 @@ def _sync_interactive_activity_item(item, *, recompute):
         )
     ).values_list('student_id', 'score', 'max_score')
     for student_id, earned, maximum in attempts:
-        normalized = _normalized_score(earned, maximum, item.points_possible)
+        normalized = normalized_score(earned, maximum, item.points_possible)
         if normalized is not None:
             attempt_scores.setdefault(student_id, []).append(normalized)
 

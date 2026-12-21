@@ -71,6 +71,7 @@ function ClassGradeSection({ data, schedule }: { data: RouteData; schedule: Subj
         <GradeSummary
           label="Overall"
           value={finalGrade?.completion_status === 'COMPLETE' ? finalGrade.final_grade : null}
+          notApplicable={finalGrade?.completion_status === 'NOT_APPLICABLE'}
           pending={finalGrade?.withheld_reason || 'All grading periods must be complete.'}
         />
       </div>

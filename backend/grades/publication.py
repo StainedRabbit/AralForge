@@ -16,6 +16,7 @@ from .models import (
     StudentCategoryGrade,
     StudentGradeItemScore,
 )
+from .services import grade_item_scores, grade_items_with_visibility
 
 
 def build_publication_snapshots(schedule, period):
@@ -56,17 +57,10 @@ def build_publication_snapshots(schedule, period):
             grade_category__grading_period=period,
         )
     }
-    items = list(GradeItem.objects.filter(
+    items = list(grade_items_with_visibility(GradeItem.objects.filter(
         schedule=schedule, grade_category__grading_period=period,
-    ).select_related('grade_category').order_by('order', 'date', 'id'))
-    scores = {
-        (score.student_id, score.grade_item_id): score
-        for score in StudentGradeItemScore.objects.filter(
-            grade_item__schedule=schedule,
-            grade_item__grade_category__grading_period=period,
-            student_id__in=student_ids,
-        )
-    }
+    )).order_by('order', 'date', 'id'))
+    scores = grade_item_scores(items, student_ids)
     return [
         snapshot_record(
             schedule,
@@ -155,6 +149,8 @@ def snapshot_record(schedule, student, period, *, period_grade=None, final=None,
         })
     for item in items:
         score = scores.get((student.id, item.id))
+        if item.hidden_quiz and score is None:
+            continue
         payload['items'].append({
             'id': item.id,
             'title': item.title,
