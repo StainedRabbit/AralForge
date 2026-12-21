@@ -11,6 +11,15 @@ from django.utils import timezone
 from accounts.models import User
 
 
+def historical_quiz_targets(latest_targets, learning_modules_migration):
+    # The hidden-quiz grade backfill depends on a newer learning-modules schema.
+    historical = {
+        'grades': '0013_gradebook_release_pilot_and_history',
+        'learning_modules': learning_modules_migration,
+    }
+    return [(app, historical.get(app, name)) for app, name in latest_targets]
+
+
 class RemoveModulePaymentsMigrationTests(TransactionTestCase):
     migrate_from = [('learning_modules', '0019_activity_reliability')]
     migrate_to = [('learning_modules', '0020_remove_module_payments')]
@@ -194,12 +203,7 @@ class MainActivityGradingPeriodMigrationTests(TransactionTestCase):
         super().setUp()
         executor = MigrationExecutor(connection)
         self.latest_targets = executor.loader.graph.leaf_nodes()
-        old_targets = [
-            ('learning_modules', '0024_remove_coding_activities')
-            if app_label == 'learning_modules'
-            else (app_label, migration_name)
-            for app_label, migration_name in self.latest_targets
-        ]
+        old_targets = historical_quiz_targets(self.latest_targets, '0024_remove_coding_activities')
         executor.migrate(old_targets)
         self.old_apps = executor.loader.project_state(old_targets).apps
 
@@ -277,12 +281,7 @@ class MainActivityHardeningMigrationTests(TransactionTestCase):
         super().setUp()
         executor = MigrationExecutor(connection)
         self.latest_targets = executor.loader.graph.leaf_nodes()
-        old_targets = [
-            ('learning_modules', '0026_learning_contexts')
-            if app_label == 'learning_modules'
-            else (app_label, migration_name)
-            for app_label, migration_name in self.latest_targets
-        ]
+        old_targets = historical_quiz_targets(self.latest_targets, '0026_learning_contexts')
         executor.migrate(old_targets)
         self.old_apps = executor.loader.project_state(old_targets).apps
 
@@ -350,12 +349,7 @@ class MainActivityHardeningMigrationTests(TransactionTestCase):
             granted_by_id=teacher.id,
         )
 
-        hardening_targets = [
-            ('learning_modules', '0028_remove_attempt_is_submitted')
-            if app_label == 'learning_modules'
-            else (app_label, migration_name)
-            for app_label, migration_name in self.latest_targets
-        ]
+        hardening_targets = historical_quiz_targets(self.latest_targets, '0028_remove_attempt_is_submitted')
         executor = MigrationExecutor(connection)
         executor.migrate(hardening_targets)
         apps = executor.loader.project_state(hardening_targets).apps
@@ -385,12 +379,7 @@ class MarkTopicPdfsOutdatedMigrationTests(TransactionTestCase):
         super().setUp()
         executor = MigrationExecutor(connection)
         self.latest_targets = executor.loader.graph.leaf_nodes()
-        old_targets = [
-            ('learning_modules', '0029_performance_indexes')
-            if app_label == 'learning_modules'
-            else (app_label, migration_name)
-            for app_label, migration_name in self.latest_targets
-        ]
+        old_targets = historical_quiz_targets(self.latest_targets, '0029_performance_indexes')
         executor.migrate(old_targets)
         self.old_apps = executor.loader.project_state(old_targets).apps
 
@@ -448,12 +437,7 @@ class RenameDefaultActivityTitleMigrationTests(TransactionTestCase):
         super().setUp()
         executor = MigrationExecutor(connection)
         self.latest_targets = executor.loader.graph.leaf_nodes()
-        old_targets = [
-            ('learning_modules', '0031_modulelessonexample_order_index')
-            if app_label == 'learning_modules'
-            else (app_label, migration_name)
-            for app_label, migration_name in self.latest_targets
-        ]
+        old_targets = historical_quiz_targets(self.latest_targets, '0031_modulelessonexample_order_index')
         executor.migrate(old_targets)
         self.old_apps = executor.loader.project_state(old_targets).apps
 
