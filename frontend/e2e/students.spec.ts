@@ -11,23 +11,33 @@ async function openStudents(page: Page, username = 'e2e-teacher') {
   await expect(page.getByRole('heading', { name: 'Students' })).toBeVisible()
 }
 
-test('admin can stop and resume quiz submissions for every student', async ({ page }) => {
+test('admin can stop and resume quiz submissions for every student', async ({ page, request }) => {
   await openStudents(page, 'e2e-admin')
-  await page.goto('/admin')
-  const controls = page.locator('.section-block').filter({
-    has: page.getByRole('heading', { name: 'All student quiz submissions' }),
-  })
-  await expect(controls.getByText('Submissions are open for all students.')).toBeVisible()
+  const token = await page.evaluate(() => window.__ARALFORGE_E2E_ACCESS_TOKEN__)
+  try {
+    await page.goto('/admin')
+    const controls = page.locator('.section-block').filter({
+      has: page.getByRole('heading', { name: 'All student quiz submissions' }),
+    })
+    const openStatus = controls.getByText('Submissions are open for all students.', { exact: true })
+    await expect(openStatus).toBeVisible()
 
-  page.once('dialog', (dialog) => dialog.accept())
-  await controls.getByRole('button', { name: 'Stop for all students' }).click()
-  await expect(controls.getByText('Submissions are stopped for all students.')).toBeVisible()
-  await expect(controls.getByText('Online quiz submissions are stopped for all students.')).toBeVisible()
+    page.once('dialog', (dialog) => dialog.accept())
+    await controls.getByRole('button', { name: 'Stop for all students' }).click()
+    await expect(controls.getByText('Submissions are stopped for all students.', { exact: true })).toBeVisible()
+    await expect(controls.getByText('Online quiz submissions are stopped for all students.', { exact: true })).toBeVisible()
 
-  page.once('dialog', (dialog) => dialog.accept())
-  await controls.getByRole('button', { name: 'Resume for all students' }).click()
-  await expect(controls.getByText('Submissions are open for all students.')).toBeVisible()
-  await expect(controls.getByText('Online quiz submissions have resumed for all students.')).toBeVisible()
+    page.once('dialog', (dialog) => dialog.accept())
+    await controls.getByRole('button', { name: 'Resume for all students' }).click()
+    await expect(openStatus).toBeVisible()
+    await expect(controls.getByText('Online quiz submissions have resumed for all students.', { exact: true })).toBeVisible()
+  } finally {
+    const cleanup = await request.patch('/api/modules/quiz-submission-access/global/', {
+      data: { submissions_closed: false },
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(cleanup.ok()).toBeTruthy()
+  }
 })
 
 test('student list keeps its row action without the Advanced tools view', async ({ page }) => {
